@@ -1,3 +1,4 @@
+// v34: 现签 access-token 后同步 at 参数（抓包时 at 与 access-token 相同才同步，lmf_at_eq_access 标记此前存了没用）；JSON body 里的 at 也刷新；现签 token 签到回 -996 时自动用抓包 token 重试一次（抓包 token 先备份不被现签覆盖丢失）。未实测前不算修好，以明细入账为准。
 // 猿回收（回收猿）+ 绿蜜蜂回收 自动签到 v29（v28 实测绿蜜蜂缺 access-token 头、猿回收授权失败：conf 只有 script-request-body 抓不到请求头，v29 conf 加 script-request-header 且 at 同步写 access-token 头。绿蜜蜂签到 m=toSign：公开脚本 lcmovie/YYB-GO-Script-i wx-script/lmf.py 实证，v27 用 m=signInEveryDay 是错的动作名；已签看 data.is_sign=="yes"；失败通知带 msg 原文+body 摘要且结果放正文不截断）
 // v8 抓取已通（猿回收登录态+动作均保存），但 Gist 上是按逻辑重构的版本、与本地 v8 有实质差异导致重放全失败：
 // ①猿回收 signHsy 被改成 参数串+"&key="+密钥 后 MD5 大写（本地原版：参数串+密钥直接拼、MD5 小写），且重放不刷新 timestamp 用旧值 →「授权失败」；
@@ -20,7 +21,7 @@ const KEY_HSY_PARAMS = "hsy_signin_params";
 const KEY_HSY_BODY = "hsy_signin_body";
 const KEY_LMF_AT = "lmf_signin_at";
 const KEY_LMF_REQ = "lmf_signin_req";
-const VER = "v33";
+const VER = "v34";
 const LMF_APP_ID="75762944";
 const LMF_APP_SECRET="ZNsLuCwAnnrDuQuyvTQcGpthsmASHSeG";
 const LMF_RAND="lv_mi_feng_uni_app";
@@ -33,8 +34,8 @@ function diag(url, r, j) {
   return host + path + " HTTP" + (r ? r.statusCode : "?") + (code !== "" ? " code=" + code : "") + (msg ? " msg=" + String(msg).slice(0, 100) : "") + raw;
 }
 const HSY_SECRET = "eWmQ2b9R0KX5JvF3aLc";
-const HSY_WX_APPKEY="1079fb245839e765";
-const HSY_WX_SECRET="UppwYkfBlk";
+const HSY_WX_APPKEY = "1079fb245839e765";
+const HSY_WX_SECRET = "UppwYkfBlk";
 function notify(t, s, b) { $notify(t, s, b); }
 function cleanH(h){const o={};for(const k in (h||{})){if(/^(:|host$|content-length$|accept-encoding$|connection$|proxy-connection$)/i.test(k))continue;o[k]=h[k];}return o;}
 function errStr(e){try{return typeof e==="string"?e:JSON.stringify(e);}catch(_){return String(e);}}
@@ -145,10 +146,10 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     }
     const atBody = $request.body || ""; const atm = (url + "&" + atBody).match(/[?&]at=([^&]+)/) || atBody.match(/^at=([^&]+)/) || atBody.match(/"at"\s*:\s*"([^"]+)"/);
     if (atm) { let atVal = atm[1]; try { atVal = decodeURIComponent(atVal); } catch (e) {} $prefs.setValueForKey(atVal, KEY_LMF_AT); }
-    if (/\/api\/5a60c77b79875/.test(url)) { $prefs.setValueForKey(JSON.stringify({url,body:$request.body||""}),"lmf_token_req"); const at2=(url.match(/[?&]appType=([^&]+)/)||[])[1]||"?"; notify("回收签到","抓到绿蜜蜂token请求","appType="+decodeURIComponent(at2)+" 键:"+Object.keys(parseQuery("?"+($request.body||""))).join(",")); }
+    if (/\/api\/5a60c77b79875/.test(url)) { $prefs.setValueForKey(JSON.stringify({url,body:$request.body||""}),"lmf_token_req"); const at2=(url.match(/[?&]appType=([^&]+)/)||[])[1]||"?"; const qk=Object.keys(parseQuery(url.indexOf("?")>=0?url.slice(url.indexOf("?")):"?")); const bk=Object.keys(parseQuery("?"+($request.body||""))); const sig2=decodeURIComponent(at2)+"|"+qk.join(",")+"|"+bk.join(","); if($prefs.valueForKey("lmf_token_req_notified")!==sig2){ $prefs.setValueForKey(sig2,"lmf_token_req_notified"); notify("回收签到","抓到绿蜜蜂token请求","appType="+decodeURIComponent(at2)+" URL键:"+qk.join(",")+" 键:"+bk.join(",")); } }
     if (/\/api\/5e05692405c63/.test(url)) { $prefs.setValueForKey(JSON.stringify({url,bodyKeys:Object.keys(parseQuery("?"+($request.body||"")))}),"lmf_login_req"); const at3=(url.match(/[?&]appType=([^&]+)/)||[])[1]||"?"; notify("回收签到","抓到绿蜜蜂token请求","login appType="+decodeURIComponent(at3)+" 键:"+Object.keys(parseQuery("?"+($request.body||""))).join(",")); }
     if (atm) { let av=atm[1]; try{av=decodeURIComponent(av);}catch(e){} $prefs.setValueForKey(av===$prefs.valueForKey("lmf_access_token")?"1":"0","lmf_at_eq_access"); $prefs.setValueForKey(av===$prefs.valueForKey("lmf_user_token")?"1":"0","lmf_at_eq_user"); }
-        for (const k in headers) { if (/^access-token$/i.test(k) && String(headers[k]).length > 8) $prefs.setValueForKey(headers[k], "lmf_access_token"); if (/^user-token$/i.test(k) && String(headers[k]).length > 8) $prefs.setValueForKey(headers[k], "lmf_user_token"); }
+    for (const k in headers) { if (/^access-token$/i.test(k) && String(headers[k]).length > 8) $prefs.setValueForKey(headers[k], "lmf_access_token"); if (/^user-token$/i.test(k) && String(headers[k]).length > 8) $prefs.setValueForKey(headers[k], "lmf_user_token"); }
     if ((hasAuth(headers) || /SignInEveryDay/i.test(url)) && $prefs.valueForKey(KEY_LMF_NOTIFIED) !== today) {
       $prefs.setValueForKey(today, KEY_LMF_NOTIFIED);
       notify("回收签到", "已抓到绿蜜蜂登录态 ✅", "打开页面即抓到（已签也能抓），定时任务将自动签到");
@@ -168,9 +169,8 @@ if (typeof $request !== "undefined" && $request && $request.url) {
       slot.headers = JSON.parse(mergeHeaders(JSON.stringify(slot.headers || {}), headers));
       if (plat) slot.platform = plat;
       if (/hsy\.php/.test(url)) { const q0 = parseQuery(url); slot.params = slot.params || {};
-for (const k in q0) if (k !== "sign") slot.params[k] = q0[k];
-      if (q0.method && q0.sign) { slot.urls = slot.urls || {}; slot.urls[q0.method] = url; }
-      }
+      for (const k in q0) if (k !== "sign") slot.params[k] = q0[k];
+      if (q0.method && q0.sign) { slot.urls = slot.urls || {}; slot.urls[q0.method] = url; } }
       slot.capturedAt = Date.now();
       accts[uname] = slot;
       $prefs.setValueForKey(JSON.stringify(accts), "hsy_accounts");
@@ -242,10 +242,11 @@ for (const k in q0) if (k !== "sign") slot.params[k] = q0[k];
         }
       }
       const accessToken = $prefs.valueForKey("lmf_access_token"), userToken = $prefs.valueForKey("lmf_user_token");
-if (accessToken) hdrs = Object.assign({}, hdrs, { "access-token": accessToken });
-if (userToken) hdrs = Object.assign({}, hdrs, { "user-token": userToken });
-if (at && /[?&]at=[^&]*/.test(u)) u = u.replace(/([?&]at=)[^&]*/, "$1" + encodeURIComponent(at));
-if (at && body && /([?&]|^)at=[^&]*/.test(body)) body = body.replace(/((?:[?&]|^)at=)[^&]*/, "$1" + encodeURIComponent(at));
+      if (accessToken) hdrs = Object.assign({}, hdrs, { "access-token": accessToken });
+      if (userToken) hdrs = Object.assign({}, hdrs, { "user-token": userToken });
+      if (at && /[?&]at=[^&]*/.test(u)) u = u.replace(/([?&]at=)[^&]*/, "$1" + encodeURIComponent(at));
+      if (at && body && /([?&]|^)at=[^&]*/.test(body)) body = body.replace(/((?:[?&]|^)at=)[^&]*/, "$1" + encodeURIComponent(at));
+      if (at && body && /"at"\s*:\s*"[^"]*"/.test(body)) body = body.replace(/("at"\s*:\s*")[^"]*(")/, "$1" + at + "$2");
       const opts = { url: u, method, headers: hdrs };
       if (body) opts.body = body;
       $task.fetch(opts).then(ok, e => {
@@ -261,9 +262,9 @@ if (at && body && /([?&]|^)at=[^&]*/.test(body)) body = body.replace(/((?:[?&]|^
       try { j1 = JSON.parse(r1.body); } catch (e) {}
       if(/<html|<!DOCTYPE/i.test(r1.body||"")){results.push("绿蜜蜂登录态失效 ❌ 打开支付宝绿蜜蜂签到页刷新一次");finish();return;}
       const st = j1.data || {};
-      if (String(j1.code) !== "1" && !j1.data) { results.push("绿蜜蜂查询失败 ❌ " + diag(lmfUrl("getSignInEveryDayInfo"), r1, j1) + " 打开绿蜜蜂签到页刷新一次"); finish(); return; }
+      if (String(j1.code) !== "1" && !j1.data) { results.push("绿蜜蜂查询失败 ❌ " + diag(lmfUrl("getSignInEveryDayInfo"), r1, j1) + (lmfFreshNote?" "+lmfFreshNote:"") + " 打开绿蜜蜂签到页刷新一次"); finish(); return; }
       if (String(st.is_sign).toLowerCase() === "yes" || st.is_sign_in_today) { results.push("绿蜜蜂今日已签到 👌"+" 连续" + (st.sign_in_day || "?") + "天 " + pickBalance(j1)); finish(); return; }
-      lmfFetch(lmfUrl("toSign"), r2 => {
+      const doSign = (isRetry) => lmfFetch(lmfUrl("toSign"), r2 => {
         let j2 = {};
         try { j2 = JSON.parse(r2.body); } catch (e) {}
         if (String(j2.code) === "1") {
@@ -277,11 +278,19 @@ if (at && body && /([?&]|^)at=[^&]*/.test(body)) body = body.replace(/((?:[?&]|^
           }, () => { results.push("绿蜜蜂⚠️ 已发签到请求但回查失败，请手动确认"); finish(); });
           return;
         } else {
-          if (/已签|重复/.test(j2.msg || j2.message || "")) results.push("绿蜜蜂今日已签到 👌"+" 连续" + (st.sign_in_day || "?") + "天");
-          else results.push("绿蜜蜂签到失败 ❌ code=" + (j2.code !== undefined ? j2.code : "?") + " " + (j2.msg || j2.message || ""));
+          if (/已签|重复/.test(j2.msg || j2.message || "")) { results.push("绿蜜蜂今日已签到 👌"+" 连续" + (st.sign_in_day || "?") + "天"); finish(); return; }
+          const capTok = $prefs.valueForKey("lmf_access_token_captured");
+          if (!isRetry && String(j2.code) === "-996" && capTok && capTok !== $prefs.valueForKey("lmf_access_token")) {
+            $prefs.setValueForKey(capTok, "lmf_access_token");
+            if ($prefs.valueForKey("lmf_at_eq_access") === "1") $prefs.setValueForKey(capTok, KEY_LMF_AT);
+            console.log("绿蜜蜂现签 token 签到 -996，改用抓包 token 重试");
+            doSign(true); return;
+          }
+          results.push("绿蜜蜂签到失败 ❌ code=" + (j2.code !== undefined ? j2.code : "?") + " " + (j2.msg || j2.message || "") + (lmfFreshNote?" "+lmfFreshNote:""));
         }
         finish();
       }, e => { results.push("绿蜜蜂请求失败 ❌ " + errStr(e)); finish(); });
+      doSign(false);
     }, e => { results.push("绿蜜蜂请求失败 ❌ " + errStr(e)); finish(); });
   }
   };
@@ -292,15 +301,19 @@ if (at && body && /([?&]|^)at=[^&]*/.test(body)) body = body.replace(/((?:[?&]|^
     if (!cap) lmfFreshNote = "试签";
     const capParams = cap && cap.body ? parseQuery("?"+cap.body) : {};
     const ts = String(Math.floor(Date.now()/1000));
-    const signed = {app_id: capParams.app_id||LMF_APP_ID, app_secret: LMF_APP_SECRET, device_id: ts+String(Math.floor(1000+Math.random()*9000)), rand_str: capParams.rand_str||LMF_RAND, timestamp: ts};
-    const sig = md5(Object.keys(signed).sort().map(k=>k+"="+signed[k]).join("&"));
-    const form = buildQuery({app_id:signed.app_id, device_id:signed.device_id, rand_str:signed.rand_str, timestamp:ts, signature:sig});
     const capQuery = cap && cap.url && cap.url.indexOf("?")>=0 ? parseQuery(cap.url.slice(cap.url.indexOf("?"))) : {};
-    const tokenUrl = "https://lmf.lvmifo.com/api/5a60c77b79875?"+buildQuery(Object.assign({}, capQuery, {appType}));
+    const signed = {app_id: capParams.app_id||LMF_APP_ID, app_secret: LMF_APP_SECRET, device_id: ts+String(Math.floor(1000+Math.random()*9000)), rand_str: capParams.rand_str||LMF_RAND, timestamp: ts};
+    if (capParams.version) signed.version = capParams.version;
+    const sig = md5(Object.keys(signed).sort().map(k=>k+"="+signed[k]).join("&"));
+    const formObj = {app_id:signed.app_id, device_id:signed.device_id, rand_str:signed.rand_str, timestamp:ts, signature:sig};
+    if (capParams.version) formObj.version = capParams.version;
+    const form = buildQuery(formObj);
+    const tokenQuery = Object.assign({}, capQuery, {appType});
+    const tokenUrl = "https://lmf.lvmifo.com/api/5a60c77b79875?"+buildQuery(tokenQuery);
     $task.fetch({url:tokenUrl, method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded"}, body:form}).then(r=>{
       let j={}; try{j=JSON.parse(r.body);}catch(e){}
       const tok = j.data && j.data.access_token;
-      if (tok) { $prefs.setValueForKey(String(tok),"lmf_access_token"); console.log("绿蜜蜂 access-token 现签成功"+(lmfFreshNote?"（试签）":"")); }
+      if (tok) { const prevTok = $prefs.valueForKey("lmf_access_token"); if (prevTok && prevTok !== String(tok)) $prefs.setValueForKey(prevTok,"lmf_access_token_captured"); $prefs.setValueForKey(String(tok),"lmf_access_token"); if ($prefs.valueForKey("lmf_at_eq_access") === "1") $prefs.setValueForKey(String(tok), KEY_LMF_AT); console.log("绿蜜蜂 access-token 现签成功"+(lmfFreshNote?"（试签）":"")); }
       else { lmfFreshNote = "现签失败回退旧token "+diag(tokenUrl,r,j); console.log("绿蜜蜂现签失败 "+diag(tokenUrl,r,j)); }
       startLmf();
     }, e=>{ lmfFreshNote="现签失败回退旧token "+errStr(e).slice(0,120); console.log("绿蜜蜂现签请求失败 "+errStr(e)); startLmf(); });
