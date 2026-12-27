@@ -1,4 +1,4 @@
-// v35: version 参数从抓包 URL query 也取（body 没有时），现签不再缺 version。v34: 现签 access-token 后同步 at 参数（抓包时 at 与 access-token 相同才同步，lmf_at_eq_access 标记此前存了没用）；JSON body 里的 at 也刷新；现签 token 签到回 -996 时自动用抓包 token 重试一次（抓包 token 先备份不被现签覆盖丢失）。未实测前不算修好，以明细入账为准。
+// v36: 现签失败日志带抓包键名诊断 version 在哪。v35: version 参数从抓包 URL query 也取（body 没有时），现签不再缺 version。v34: 现签 access-token 后同步 at 参数（抓包时 at 与 access-token 相同才同步，lmf_at_eq_access 标记此前存了没用）；JSON body 里的 at 也刷新；现签 token 签到回 -996 时自动用抓包 token 重试一次（抓包 token 先备份不被现签覆盖丢失）。未实测前不算修好，以明细入账为准。
 // 猿回收（回收猿）+ 绿蜜蜂回收 自动签到 v29（v28 实测绿蜜蜂缺 access-token 头、猿回收授权失败：conf 只有 script-request-body 抓不到请求头，v29 conf 加 script-request-header 且 at 同步写 access-token 头。绿蜜蜂签到 m=toSign：公开脚本 lcmovie/YYB-GO-Script-i wx-script/lmf.py 实证，v27 用 m=signInEveryDay 是错的动作名；已签看 data.is_sign=="yes"；失败通知带 msg 原文+body 摘要且结果放正文不截断）
 // v8 抓取已通（猿回收登录态+动作均保存），但 Gist 上是按逻辑重构的版本、与本地 v8 有实质差异导致重放全失败：
 // ①猿回收 signHsy 被改成 参数串+"&key="+密钥 后 MD5 大写（本地原版：参数串+密钥直接拼、MD5 小写），且重放不刷新 timestamp 用旧值 →「授权失败」；
@@ -21,7 +21,7 @@ const KEY_HSY_PARAMS = "hsy_signin_params";
 const KEY_HSY_BODY = "hsy_signin_body";
 const KEY_LMF_AT = "lmf_signin_at";
 const KEY_LMF_REQ = "lmf_signin_req";
-const VER = "v35";
+const VER = "v36";
 const LMF_APP_ID="75762944";
 const LMF_APP_SECRET="ZNsLuCwAnnrDuQuyvTQcGpthsmASHSeG";
 const LMF_RAND="lv_mi_feng_uni_app";
@@ -315,7 +315,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
       let j={}; try{j=JSON.parse(r.body);}catch(e){}
       const tok = j.data && j.data.access_token;
       if (tok) { const prevTok = $prefs.valueForKey("lmf_access_token"); if (prevTok && prevTok !== String(tok)) $prefs.setValueForKey(prevTok,"lmf_access_token_captured"); $prefs.setValueForKey(String(tok),"lmf_access_token"); if ($prefs.valueForKey("lmf_at_eq_access") === "1") $prefs.setValueForKey(String(tok), KEY_LMF_AT); console.log("绿蜜蜂 access-token 现签成功"+(lmfFreshNote?"（试签）":"")); }
-      else { lmfFreshNote = "现签失败回退旧token "+diag(tokenUrl,r,j); console.log("绿蜜蜂现签失败 "+diag(tokenUrl,r,j)); }
+      else { lmfFreshNote = "现签失败回退旧token "+diag(tokenUrl,r,j); console.log("绿蜜蜂现签失败 "+diag(tokenUrl,r,j)+" 抓包URL键:"+Object.keys(capQuery).join(",")+" body键:"+Object.keys(capParams).join(",")+" version="+(version||"无")); }
       startLmf();
     }, e=>{ lmfFreshNote="现签失败回退旧token "+errStr(e).slice(0,120); console.log("绿蜜蜂现签请求失败 "+errStr(e)); startLmf(); });
   })();
