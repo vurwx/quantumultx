@@ -5,7 +5,7 @@ const HDR_KEY = "yongpu_coffee_headers";
 const ACT_KEY = "yongpu_coffee_action";
 const NOTIFIED_KEY = "yongpu_coffee_notified_date";
 const QRY_KEY = "yongpu_coffee_query";
-const VER = "v17";
+const VER = "v18";
 function diag(url, r, j) {
   const mm = String(url).match(/^https?:\/\/([^/]+)([^?]*)/) || [];
   const host = mm[1] || "", path = mm[2] || String(url).split("?")[0];
@@ -38,6 +38,11 @@ function pickBalance(obj) {
     }
   })(obj, 0);
   const tot=hits.filter(h=>/total|balance|available|remain/i.test(h.k)); const pool=(tot.length?tot:hits).filter(h=>h.v>=50); if (!pool.length) return ""; pool.sort((a,b)=>b.v-a.v); return "积分 " + pool[0].v;
+}
+function jwtExpired(v) {
+  const t = String(v || "").replace(/^Bearer\s+/i, "");
+  if (t.split(".").length !== 3) return false;
+  try { const pl = JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))); return !!(pl.exp && pl.exp * 1000 < Date.now()); } catch (e) { return false; }
 }
 function todayStr() {
   const t = new Date();
@@ -120,7 +125,8 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   if (hasAuth) {
     let merged = {};
     try { merged = JSON.parse(store(HDR_KEY) || "{}"); } catch (e) {}
-    for (const k in headers) { for (const ok in merged) if (ok.toLowerCase() === k.toLowerCase() && ok !== k) delete merged[ok]; merged[k] = headers[k]; }
+    for (const k in headers) { if (/^authorization$/i.test(k) && jwtExpired(headers[k])) continue; for (const ok in merged) if (ok.toLowerCase() === k.toLowerCase() && ok !== k) delete merged[ok]; merged[k] = headers[k]; }
+    for (const ok in merged) if (/^authorization$/i.test(ok) && jwtExpired(merged[ok])) delete merged[ok];
     merged["__captured_at"] = Date.now(); merged["__auth_path"] = url.split("?")[0].replace(/^https?:\/\/[^/]+/,""); merged["__auth_at"] = Date.now();
     store(HDR_KEY, JSON.stringify(merged));
   }
@@ -136,7 +142,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   } catch (e) {}
   const today = todayStr();
   if (hasAuth && store("yongpu_auth_failed") === "1") { store("yongpu_auth_failed", ""); store(NOTIFIED_KEY, today); notify("已抓到新登录态 ✅", ""); }
-else if (hasAuth && store(NOTIFIED_KEY) !== today) {
+  else if (hasAuth && store(NOTIFIED_KEY) !== today) {
     store(NOTIFIED_KEY, today);
     notify("已抓到登录态 ✅", "");
   }
@@ -157,25 +163,28 @@ else if (hasAuth && store(NOTIFIED_KEY) !== today) {
       done();
     } else {
     // 尝试1：原样重放抓到的真请求（不刷时间戳、不混搭头）；401/登录失效才尝试2换最新 Authorization
-    const authDiag = h => { const names = Object.keys(h || {}).filter(k => /authorization|token|cookie/i.test(k) && !/^__/.test(k)); let bk = ""; try { bk = Object.keys(JSON.parse(act.body || "{}")).join(","); } catch (e) { bk = act.body ? "non-json" : "empty"; } const age = hdrAt ? Math.round((Date.now() - hdrAt) / 60000) + "min" : "?"; return "头:" + (names.join(",") || "无") + " 抓取:" + age + "前" + (headers["__auth_path"] ? "(" + headers["__auth_path"] + ")" : "") + " body键:" + bk; };
     const attempt = (opts, label, cb) => {
       $task.fetch(opts).then(r => {
         let j = {}; try { j = JSON.parse(r.body); } catch (e) {}
         cb(r, j, label);
       }, e => { notify("请求失败 ❌", label + " " + String(e)); done(); });
     };
+    const signedKey = "yongpu_signed_notified_date", failKey = "yongpu_fail_notified_date";
+    if (store(signedKey) === todayStr()) { done(); return; }
+    const notifySigned = (sub, body) => { if (store(signedKey) !== todayStr()) { store(signedKey, todayStr()); notify(sub, body); } };
+    const notifyFail = (sub, body) => { if (new Date().getHours() >= 20 && store(failKey) !== todayStr()) { store(failKey, todayStr()); notify(sub, body); } };
     const verifyThen = (headSub, r, j, label) => {
       const bal = pickBalance(j);
       const qryRaw = store(QRY_KEY);
-      if (!qryRaw) { notify(headSub, [store("yongpu_streak"), bal].filter(Boolean).join(" ")); done(); return; }
+      if (!qryRaw) { notifySigned(headSub, store("yongpu_streak")); done(); return; }
       let q = {}; try { q = JSON.parse(qryRaw); } catch (e) {}
       $task.fetch({ url: q.url, method: "GET", headers: q.headers || {} }).then(r2 => {
         let j2 = {}; try { j2 = JSON.parse(r2.body); } catch (e) {}
         const txt = JSON.stringify(j2);
         const verified = txt.indexOf(todayStr()) >= 0 && /sign|check|streak|连续|days/i.test(txt);
-        if (verified) notify(headSub, [pickStreak(j2) || store("yongpu_streak"), pickBalance(j2) || bal].filter(Boolean).join(" ")); else notify("⚠️ 可能未真正签到", diag(act.url, r, j) + " " + label + " 日历未核对到今日，请看明细");
+        if (verified) notifySigned(headSub, pickStreak(j2) || store("yongpu_streak")); else notifyFail("⚠️ 可能未真正签到", diag(act.url, r, j) + " " + label + " 日历未核对到今日，请看明细");
         done();
-      }, () => { notify(headSub, [store("yongpu_streak"), bal].filter(Boolean).join(" ")); done(); });
+      }, () => { notifySigned(headSub, store("yongpu_streak")); done(); });
     };
     const handle = (r, j, label) => {
       const msg = j.message || j.msg || j.error || "";
@@ -183,9 +192,10 @@ else if (hasAuth && store(NOTIFIED_KEY) !== today) {
       const bal = pickBalance(j);
       const authFail = r.statusCode === 401 || r.statusCode === 403 || String(code) === "401" || /登录|未登录|过期|unauthor|token/i.test(msg);
       if (authFail && label !== "fresh-auth") {
-        if (label === "fresh-first") { store("yongpu_auth_failed", "1"); notify("签到失败 ❌", diag(act.url, r, j) + " fresh-auth仍401 " + authDiag(headers)); done(); return; }
+        if (label === "fresh-first") { store("yongpu_auth_failed", "1"); notifyFail("签到失败 ❌", diag(act.url, r, j) + " fresh-auth仍401 " + authDiag(headers)); done(); return; }
         const h2 = Object.assign({}, act.headers || {});
-        for (const k in headers) if (/authorization|token|cookie/i.test(k)) h2[k] = headers[k];
+        for (const k in headers) if (/token|cookie/i.test(k)) h2[k] = headers[k];
+        for (const k in h2) if (/^authorization$/i.test(k)) delete h2[k];
         delete h2["__raw_token"]; delete h2["__captured_at"];
         const opts2 = { url: act.url, method: act.method || "POST", headers: h2 };
         if (act.body) opts2.body = act.body;
@@ -193,14 +203,16 @@ else if (hasAuth && store(NOTIFIED_KEY) !== today) {
         return;
       }
       const successLike = r.statusCode >= 200 && r.statusCode < 300 && (String(code) === "0" || String(code) === "200");
-      if (/已签|重复|already/i.test(msg + String(r.body || "").slice(0, 200))) verifyThen("今日已签到 👌", r, j, label);
+      if (/已签|重复|already/i.test(msg + String(r.body || "").slice(0, 200))) { notifySigned("今日已签到 👌", store("yongpu_streak")); done(); }
       else if (successLike) verifyThen("签到成功 🎉", r, j, label);
-      else { if (authFail) store("yongpu_auth_failed", "1"); notify("签到失败 ❌", diag(act.url, r, j) + " " + label + (authFail ? " " + authDiag(headers) : "")); done(); }
+      else { if (authFail) store("yongpu_auth_failed", "1"); notifyFail("签到失败 ❌", diag(act.url, r, j) + " " + label + (authFail ? " " + authDiag(headers) : "")); done(); }
     };
     const hdrAt = Number(headers["__captured_at"] || 0), actAt = Number(act.capturedAt || 0);
+    const authDiag = h => { const names = Object.keys(h || {}).filter(k => /authorization|token|cookie/i.test(k) && !/^__/.test(k)); let bk = ""; try { bk = Object.keys(JSON.parse(act.body || "{}")).join(","); } catch (e) { bk = act.body ? "non-json" : "empty"; } const age = hdrAt ? Math.round((Date.now() - hdrAt) / 60000) + "min" : "?"; return "头:" + (names.join(",") || "无") + " 抓取:" + age + "前" + (headers["__auth_path"] ? "(" + headers["__auth_path"] + ")" : "") + " body键:" + bk; };
     if (hdrAt > actAt) {
       const h1 = Object.assign({}, act.headers || {});
-      for (const k in headers) if (/authorization|token|cookie/i.test(k)) h1[k] = headers[k];
+      for (const k in headers) if (/token|cookie/i.test(k)) h1[k] = headers[k];
+      for (const k in h1) if (/^authorization$/i.test(k)) delete h1[k];
       delete h1["__raw_token"]; delete h1["__captured_at"];
       const optsF = { url: act.url, method: act.method || "POST", headers: h1 };
       if (act.body) optsF.body = act.body;
@@ -213,4 +225,3 @@ else if (hasAuth && store(NOTIFIED_KEY) !== today) {
     }
   }
 }
-
