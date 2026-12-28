@@ -1,4 +1,4 @@
-// v45: 通知顺序 猿回收(微信)→猿回收(支付宝)→绿蜜蜂(微信)→绿蜜蜂(支付宝)。v44: 绿蜜蜂双端（支付宝/微信分开账号，按 appType/UA 分槽，打开任一端即签该端）。v43: access/user token 配对寿命2小时，只换 access 必 code=-14。去掉重放现签；打开小程序抓到配对 token 当场签到，08:35 只用当天配对 token。
+// v46: 修微信端未抓到：分槽存取括号 bug（KEY_LMF)+S 写进无后缀键，微信槽永远空）；签到接口实际是 /api/5dca57afa379e?m=getSignInEveryDayInfo，URL 无 SignInEveryDay 字样，打开即签/模板保存触发条件改为认 m=getSignInEveryDayInfo。v45: 通知顺序 猿回收(微信)→猿回收(支付宝)→绿蜜蜂(微信)→绿蜜蜂(支付宝)。v44: 绿蜜蜂双端（支付宝/微信分开账号，按 appType/UA 分槽，打开任一端即签该端）。v43: access/user token 配对寿命2小时，只换 access 必 code=-14。去掉重放现签；打开小程序抓到配对 token 当场签到，08:35 只用当天配对 token。
 // v42: 原样重放抓包请求拿新 token，不自签。v41: 签名不含 version 试一轮。v40: 抓包存请求头，version 从头里取；现签带抓包头。v39: version 依次试 2.0.0/1.0/2.0/3.0.0/1，哪个过用哪个并记住。v38: version 同时放 URL query 和请求头。v37: version 抓包没有就补 1.0.0 进签名和 body。v36: 现签失败日志带抓包键名诊断 version 在哪。v35: version 参数从抓包 URL query 也取（body 没有时），现签不再缺 version。v34: 现签 access-token 后同步 at 参数（抓包时 at 与 access-token 相同才同步，lmf_at_eq_access 标记此前存了没用）；JSON body 里的 at 也刷新；现签 token 签到回 -996 时自动用抓包 token 重试一次（抓包 token 先备份不被现签覆盖丢失）。未实测前不算修好，以明细入账为准。
 // 猿回收（回收猿）+ 绿蜜蜂回收 自动签到 v29（v28 实测绿蜜蜂缺 access-token 头、猿回收授权失败：conf 只有 script-request-body 抓不到请求头，v29 conf 加 script-request-header 且 at 同步写 access-token 头。绿蜜蜂签到 m=toSign：公开脚本 lcmovie/YYB-GO-Script-i wx-script/lmf.py 实证，v27 用 m=signInEveryDay 是错的动作名；已签看 data.is_sign=="yes"；失败通知带 msg 原文+body 摘要且结果放正文不截断）
 // v8 抓取已通（猿回收登录态+动作均保存），但 Gist 上是按逻辑重构的版本、与本地 v8 有实质差异导致重放全失败：
@@ -22,7 +22,7 @@ const KEY_HSY_PARAMS = "hsy_signin_params";
 const KEY_HSY_BODY = "hsy_signin_body";
 const KEY_LMF_AT = "lmf_signin_at";
 const KEY_LMF_REQ = "lmf_signin_req";
-const VER = "v44";
+const VER = "v46";
 const LMF_APP_ID="75762944";
 const LMF_APP_SECRET="ZNsLuCwAnnrDuQuyvTQcGpthsmASHSeG";
 const LMF_RAND="lv_mi_feng_uni_app";
@@ -141,12 +141,12 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   const S="_"+lmfPlat, lmfLabel=lmfPlat==="wx"?"绿蜜蜂(微信)":"绿蜜蜂(支付宝)";
   if (/hshou\.net|lvmifo\.com/.test(url)) {
     // 绿蜜蜂：打开签到页的任意请求（查询/已签状态都行）就抓登录态，不等签到动作
-    const val = mergeHeaders($prefs.valueForKey(KEY_LMF)+S || "", headers);
-    $prefs.setValueForKey(val, KEY_LMF)+S;
+    const val = mergeHeaders($prefs.valueForKey(KEY_LMF+S) || "", headers);
+    $prefs.setValueForKey(val, KEY_LMF+S);
     const origin = (url.match(/^https?:\/\/[^/]+/) || [])[0];
     if (origin) $prefs.setValueForKey(origin, KEY_LMF_BASE+S);
     // 存完整 SignInEveryDay URL 作模板（URL 里可能带 token/uid，只存 origin 重放会丢）
-    if (/SignInEveryDay/i.test(url)) {
+    if (/(SignInEveryDay|m=getSignInEveryDayInfo)/i.test(url)) {
       $prefs.setValueForKey(url, KEY_LMF_URL+S);
       $prefs.setValueForKey(JSON.stringify({ url, method: ($request.method || "GET").toUpperCase(), headers, body: $request.body || "" }), KEY_LMF_REQ+S);
     }
@@ -156,8 +156,8 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     if (/\/api\/5e05692405c63/.test(url)) { $prefs.setValueForKey(JSON.stringify({url,method:($request.method||"POST").toUpperCase(),body:$request.body||"",headers}),"lmf_login_req"+S); const at3=(url.match(/[?&]appType=([^&]+)/)||[])[1]||"?"; notify("回收签到","抓到绿蜜蜂token请求","login appType="+decodeURIComponent(at3)+" 键:"+Object.keys(parseQuery("?"+($request.body||""))).join(",")); }
     if (atm) { let av=atm[1]; try{av=decodeURIComponent(av);}catch(e){} $prefs.setValueForKey(av===$prefs.valueForKey("lmf_access_token"+S)?"1":"0","lmf_at_eq_access"+S); $prefs.setValueForKey(av===$prefs.valueForKey("lmf_user_token"+S)?"1":"0","lmf_at_eq_user"+S); }
     for (const k in headers) { if (/^access-token$/i.test(k) && String(headers[k]).length > 8) $prefs.setValueForKey(headers[k], "lmf_access_token"+S); if (/^user-token$/i.test(k) && String(headers[k]).length > 8) $prefs.setValueForKey(headers[k], "lmf_user_token"+S); }
-    if ((hasAuth(headers) || /SignInEveryDay/i.test(url)) && $prefs.valueForKey(KEY_LMF_NOTIFIED+S) !== today) {
-      $prefs.setValueForKey(today, KEY_LMF_NOTIFIED);
+    if ((hasAuth(headers) || /(SignInEveryDay|m=getSignInEveryDayInfo)/i.test(url)) && $prefs.valueForKey(KEY_LMF_NOTIFIED+S) !== today) {
+      $prefs.setValueForKey(today, KEY_LMF_NOTIFIED+S);
       notify("回收签到", "已抓到"+lmfLabel+"登录态 ✅", "打开小程序即自动签到");
     }
   } else if (/recycle\.alipay\.com|h5api\.m\.taobao\.com|www\.52bjy\.com/.test(url)) {
@@ -206,7 +206,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   // 打开绿蜜蜂小程序即签：抓到配对 token + SignInEveryDay 模板时当场签（只在查询请求触发，防递归；当天签过/10分钟内试过不重复）
   const capAccess=$prefs.valueForKey("lmf_access_token"+S), capUser=$prefs.valueForKey("lmf_user_token"+S);
   const lastTry=Number($prefs.valueForKey("lmf_capture_try"+S)||0);
-  if(/hshou\.net|lvmifo\.com/.test(url)&&/SignInEveryDay/i.test(url)&&/getSignInEveryDayInfo/.test(url)&&capAccess&&capUser&&$prefs.valueForKey("lmf_signed_date"+S)!==today&&Date.now()-lastTry>600000){
+  if(/hshou\.net|lvmifo\.com/.test(url)&&/(SignInEveryDay|m=getSignInEveryDayInfo)/i.test(url)&&/getSignInEveryDayInfo/.test(url)&&capAccess&&capUser&&$prefs.valueForKey("lmf_signed_date"+S)!==today&&Date.now()-lastTry>600000){
     $prefs.setValueForKey(String(Date.now()),"lmf_capture_try"+S);
     $prefs.setValueForKey(String(Date.now()),"lmf_pair_at"+S);
     let hdrs={}; try{hdrs=cleanH(JSON.parse($prefs.valueForKey(KEY_LMF+S)||"{}"));}catch(e){}
@@ -256,7 +256,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     // 拼 m 接口：优先完整模板 URL 只换 m 值；兼容旧 KEY_LMF_BASE（origin 或 &m= 前缀两种存法）
     const lmfUrl = m => {
       const tpl = $prefs.valueForKey(KEY_LMF_URL+S) || "";
-      if (/SignInEveryDay/i.test(tpl)) {
+      if (/(SignInEveryDay|m=getSignInEveryDayInfo)/i.test(tpl)) {
         return /[?&]m=[^&]*/.test(tpl) ? tpl.replace(/([?&]m=)[^&]*/, "$1" + m)
           : tpl + (tpl.indexOf("?") >= 0 ? "&" : "?") + "m=" + m;
       }
