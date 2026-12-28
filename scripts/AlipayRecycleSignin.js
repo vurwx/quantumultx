@@ -1,3 +1,4 @@
+// v43: access/user token 配对寿命2小时，只换 access 必 code=-14。去掉重放现签；打开小程序抓到配对 token 当场签到，08:35 只用当天配对 token。
 // v42: 原样重放抓包请求拿新 token，不自签。v41: 签名不含 version 试一轮。v40: 抓包存请求头，version 从头里取；现签带抓包头。v39: version 依次试 2.0.0/1.0/2.0/3.0.0/1，哪个过用哪个并记住。v38: version 同时放 URL query 和请求头。v37: version 抓包没有就补 1.0.0 进签名和 body。v36: 现签失败日志带抓包键名诊断 version 在哪。v35: version 参数从抓包 URL query 也取（body 没有时），现签不再缺 version。v34: 现签 access-token 后同步 at 参数（抓包时 at 与 access-token 相同才同步，lmf_at_eq_access 标记此前存了没用）；JSON body 里的 at 也刷新；现签 token 签到回 -996 时自动用抓包 token 重试一次（抓包 token 先备份不被现签覆盖丢失）。未实测前不算修好，以明细入账为准。
 // 猿回收（回收猿）+ 绿蜜蜂回收 自动签到 v29（v28 实测绿蜜蜂缺 access-token 头、猿回收授权失败：conf 只有 script-request-body 抓不到请求头，v29 conf 加 script-request-header 且 at 同步写 access-token 头。绿蜜蜂签到 m=toSign：公开脚本 lcmovie/YYB-GO-Script-i wx-script/lmf.py 实证，v27 用 m=signInEveryDay 是错的动作名；已签看 data.is_sign=="yes"；失败通知带 msg 原文+body 摘要且结果放正文不截断）
 // v8 抓取已通（猿回收登录态+动作均保存），但 Gist 上是按逻辑重构的版本、与本地 v8 有实质差异导致重放全失败：
@@ -21,7 +22,7 @@ const KEY_HSY_PARAMS = "hsy_signin_params";
 const KEY_HSY_BODY = "hsy_signin_body";
 const KEY_LMF_AT = "lmf_signin_at";
 const KEY_LMF_REQ = "lmf_signin_req";
-const VER = "v42";
+const VER = "v43";
 const LMF_APP_ID="75762944";
 const LMF_APP_SECRET="ZNsLuCwAnnrDuQuyvTQcGpthsmASHSeG";
 const LMF_RAND="lv_mi_feng_uni_app";
@@ -147,12 +148,12 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     const atBody = $request.body || ""; const atm = (url + "&" + atBody).match(/[?&]at=([^&]+)/) || atBody.match(/^at=([^&]+)/) || atBody.match(/"at"\s*:\s*"([^"]+)"/);
     if (atm) { let atVal = atm[1]; try { atVal = decodeURIComponent(atVal); } catch (e) {} $prefs.setValueForKey(atVal, KEY_LMF_AT); }
     if (/\/api\/5a60c77b79875/.test(url)) { $prefs.setValueForKey(JSON.stringify({url,body:$request.body||"",headers}),"lmf_token_req"); const at2=(url.match(/[?&]appType=([^&]+)/)||[])[1]||"?"; const qk=Object.keys(parseQuery(url.indexOf("?")>=0?url.slice(url.indexOf("?")):"?")); const bk=Object.keys(parseQuery("?"+($request.body||""))); const sig2=decodeURIComponent(at2)+"|"+qk.join(",")+"|"+bk.join(","); if($prefs.valueForKey("lmf_token_req_notified")!==sig2){ $prefs.setValueForKey(sig2,"lmf_token_req_notified"); notify("回收签到","抓到绿蜜蜂token请求","appType="+decodeURIComponent(at2)+" URL键:"+qk.join(",")+" 键:"+bk.join(",")); } }
-    if (/\/api\/5e05692405c63/.test(url)) { $prefs.setValueForKey(JSON.stringify({url,bodyKeys:Object.keys(parseQuery("?"+($request.body||"")))}),"lmf_login_req"); const at3=(url.match(/[?&]appType=([^&]+)/)||[])[1]||"?"; notify("回收签到","抓到绿蜜蜂token请求","login appType="+decodeURIComponent(at3)+" 键:"+Object.keys(parseQuery("?"+($request.body||""))).join(",")); }
+    if (/\/api\/5e05692405c63/.test(url)) { $prefs.setValueForKey(JSON.stringify({url,method:($request.method||"POST").toUpperCase(),body:$request.body||"",headers}),"lmf_login_req"); const at3=(url.match(/[?&]appType=([^&]+)/)||[])[1]||"?"; notify("回收签到","抓到绿蜜蜂token请求","login appType="+decodeURIComponent(at3)+" 键:"+Object.keys(parseQuery("?"+($request.body||""))).join(",")); }
     if (atm) { let av=atm[1]; try{av=decodeURIComponent(av);}catch(e){} $prefs.setValueForKey(av===$prefs.valueForKey("lmf_access_token")?"1":"0","lmf_at_eq_access"); $prefs.setValueForKey(av===$prefs.valueForKey("lmf_user_token")?"1":"0","lmf_at_eq_user"); }
     for (const k in headers) { if (/^access-token$/i.test(k) && String(headers[k]).length > 8) $prefs.setValueForKey(headers[k], "lmf_access_token"); if (/^user-token$/i.test(k) && String(headers[k]).length > 8) $prefs.setValueForKey(headers[k], "lmf_user_token"); }
     if ((hasAuth(headers) || /SignInEveryDay/i.test(url)) && $prefs.valueForKey(KEY_LMF_NOTIFIED) !== today) {
       $prefs.setValueForKey(today, KEY_LMF_NOTIFIED);
-      notify("回收签到", "已抓到绿蜜蜂登录态 ✅", "打开页面即抓到（已签也能抓），定时任务将自动签到");
+      notify("回收签到", "已抓到绿蜜蜂登录态 ✅", "打开小程序即自动签到");
     }
   } else if (/recycle\.alipay\.com|h5api\.m\.taobao\.com|www\.52bjy\.com/.test(url)) {
     // 猿回收：任意请求抓登录态；只有像签到动作的 URL 才存为签到动作，不被打开页面的查询请求覆盖
@@ -197,7 +198,34 @@ if (typeof $request !== "undefined" && $request && $request.url) {
       }
     }
   }
-  $done({});
+  // 打开绿蜜蜂小程序即签：抓到配对 token + SignInEveryDay 模板时当场签（只在查询请求触发，防递归；当天签过/10分钟内试过不重复）
+  const capAccess=$prefs.valueForKey("lmf_access_token"), capUser=$prefs.valueForKey("lmf_user_token");
+  const lastTry=Number($prefs.valueForKey("lmf_capture_try")||0);
+  if(/hshou\.net|lvmifo\.com/.test(url)&&/SignInEveryDay/i.test(url)&&/getSignInEveryDayInfo/.test(url)&&capAccess&&capUser&&$prefs.valueForKey("lmf_signed_date")!==today&&Date.now()-lastTry>600000){
+    $prefs.setValueForKey(String(Date.now()),"lmf_capture_try");
+    $prefs.setValueForKey(String(Date.now()),"lmf_pair_at");
+    let hdrs={}; try{hdrs=cleanH(JSON.parse($prefs.valueForKey(KEY_LMF)||"{}"));}catch(e){}
+    hdrs=Object.assign({},hdrs,{"access-token":capAccess,"user-token":capUser});
+    const mkUrl=m=>/[?&]m=[^&]*/.test(url)?url.replace(/([?&]m=)[^&]*/,"$1"+m):url+(url.indexOf("?")>=0?"&":"?")+"m="+m;
+    const mkBody=m=>{let b=$request.body||""; if(/([?&]|^)m=[^&]*/.test(b))b=b.replace(/((?:[?&]|^)m=)[^&]*/,"$1"+m); try{const bj=JSON.parse(b); if(bj&&typeof bj==="object"&&"m" in bj){bj.m=m;b=JSON.stringify(bj);}}catch(e){} return b;};
+    const method=($request.method||"GET").toUpperCase();
+    const fetchM=m=>{const o={url:mkUrl(m),method,headers:hdrs}; const b=mkBody(m); if(b)o.body=b; return $task.fetch(o);};
+    fetchM("getSignInEveryDayInfo").then(r1=>{
+      let j1={}; try{j1=JSON.parse(r1.body);}catch(e){}
+      const st=j1.data||{};
+      if(String(st.is_sign).toLowerCase()==="yes"||st.is_sign_in_today){$prefs.setValueForKey(today,"lmf_signed_date");notify("回收签到","绿蜜蜂今日已签到 👌","连续"+(st.sign_in_day||"?")+"天");$done({});return;}
+      if(String(j1.code)!=="1"&&!j1.data){notify("回收签到","绿蜜蜂签到失败 ❌","code="+(j1.code!==undefined?j1.code:"?")+" "+(j1.msg||j1.message||""));$done({});return;}
+      fetchM("toSign").then(r2=>{
+        let j2={}; try{j2=JSON.parse(r2.body);}catch(e){}
+        if(String(j2.code)==="1"||/已签|重复/.test(j2.msg||j2.message||"")){
+          fetchM("getSignInEveryDayInfo").then(r3=>{let j3={};try{j3=JSON.parse(r3.body);}catch(e){}const st3=j3.data||{};
+            if(String(st3.is_sign).toLowerCase()==="yes"||st3.is_sign_in_today){$prefs.setValueForKey(today,"lmf_signed_date");notify("回收签到","绿蜜蜂签到成功 🎉","连续"+(st3.sign_in_day||"?")+"天 "+pickBalance(j3));}
+            else notify("回收签到","绿蜜蜂⚠️","接口回成功但回查未见今日签到，请手动确认");
+            $done({});},()=>{notify("回收签到","绿蜜蜂⚠️","已发签到请求但回查失败，请手动确认");$done({});});
+        }else{notify("回收签到","绿蜜蜂签到失败 ❌","code="+(j2.code!==undefined?j2.code:"?")+" "+(j2.msg||j2.message||""));$done({});}
+      },e=>{notify("回收签到","绿蜜蜂请求失败 ❌",errStr(e));$done({});});
+    },e=>{notify("回收签到","绿蜜蜂请求失败 ❌",errStr(e));$done({});});
+  } else $done({});
 } else {
   console.log("回收签到 " + VER + " 运行中");
   const results = [];
@@ -212,7 +240,9 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   const lmfRaw = $prefs.valueForKey(KEY_LMF) || "";
   let lmfFreshNote = "";
   const startLmf = () => {
-  if (!lmfRaw) { results.push("绿蜜蜂未抓到登录态 ⚠️"); finish(); }
+  if ($prefs.valueForKey("lmf_signed_date") === todayStr()) { results.push("绿蜜蜂今日已签到 👌"); finish(); }
+  else if (!lmfRaw) { results.push("绿蜜蜂未抓到登录态 ⚠️ 打开绿蜜蜂小程序即签"); finish(); }
+  else if (Number($prefs.valueForKey("lmf_pair_at")||0) && Date.now()-Number($prefs.valueForKey("lmf_pair_at"))>7200000) { results.push("绿蜜蜂登录态已过期 ⚠️ 打开绿蜜蜂小程序即签"); finish(); }
   else {
     let headers = {};
     try { headers = cleanH(JSON.parse(lmfRaw)); } catch (e) {}
@@ -263,7 +293,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
       if(/<html|<!DOCTYPE/i.test(r1.body||"")){results.push("绿蜜蜂登录态失效 ❌ 打开支付宝绿蜜蜂签到页刷新一次");finish();return;}
       const st = j1.data || {};
       if (String(j1.code) !== "1" && !j1.data) { results.push("绿蜜蜂查询失败 ❌ " + diag(lmfUrl("getSignInEveryDayInfo"), r1, j1) + (lmfFreshNote?" "+lmfFreshNote:"") + " 打开绿蜜蜂签到页刷新一次"); finish(); return; }
-      if (String(st.is_sign).toLowerCase() === "yes" || st.is_sign_in_today) { results.push("绿蜜蜂今日已签到 👌"+" 连续" + (st.sign_in_day || "?") + "天 " + pickBalance(j1)); finish(); return; }
+      if (String(st.is_sign).toLowerCase() === "yes" || st.is_sign_in_today) { $prefs.setValueForKey(todayStr(),"lmf_signed_date"); results.push("绿蜜蜂今日已签到 👌"+" 连续" + (st.sign_in_day || "?") + "天 " + pickBalance(j1)); finish(); return; }
       const doSign = (isRetry) => lmfFetch(lmfUrl("toSign"), r2 => {
         let j2 = {};
         try { j2 = JSON.parse(r2.body); } catch (e) {}
@@ -272,8 +302,8 @@ if (typeof $request !== "undefined" && $request && $request.url) {
           lmfFetch(lmfUrl("getSignInEveryDayInfo"), r3 => {
             let j3 = {}; try { j3 = JSON.parse(r3.body); } catch (e) {}
             const st3 = j3.data || {};
-            if (String(st3.is_sign).toLowerCase() === "yes" || st3.is_sign_in_today) results.push("绿蜜蜂签到成功 🎉"+" 连续" + (st3.sign_in_day || d.sign_in_day || "?") + "天 " + (pickBalance(j3) || pickBalance(j2)));
-            else results.push("绿蜜蜂⚠️ 接口回成功但回查未见今日签到，请手动确认");
+            if (String(st3.is_sign).toLowerCase() === "yes" || st3.is_sign_in_today) { $prefs.setValueForKey(todayStr(),"lmf_signed_date"); results.push("绿蜜蜂签到成功 🎉"+" 连续" + (st3.sign_in_day || d.sign_in_day || "?") + "天 " + (pickBalance(j3) || pickBalance(j2)));
+            } else results.push("绿蜜蜂⚠️ 接口回成功但回查未见今日签到，请手动确认");
             finish();
           }, () => { results.push("绿蜜蜂⚠️ 已发签到请求但回查失败，请手动确认"); finish(); });
           return;
@@ -294,34 +324,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     }, e => { results.push("绿蜜蜂请求失败 ❌ " + errStr(e)); finish(); });
   }
   };
-  // 现签 access-token（应用级 token，公开脚本 lmf.py 同逻辑）；失败回退存量 token
-  (() => {
-    let cap=null; try{cap=JSON.parse($prefs.valueForKey("lmf_token_req")||"null");}catch(e){}
-    const appType = cap && cap.url && /[?&]appType=([^&]+)/.test(cap.url) ? decodeURIComponent(cap.url.match(/[?&]appType=([^&]+)/)[1]) : "WX_APP";
-    if (!cap) lmfFreshNote = "试签";
-    const capParams = cap && cap.body ? parseQuery("?"+cap.body) : {};
-    const ts = String(Math.floor(Date.now()/1000));
-    const capQuery = cap && cap.url && cap.url.indexOf("?")>=0 ? parseQuery(cap.url.slice(cap.url.indexOf("?"))) : {};
-    const signed = {app_id: capParams.app_id||LMF_APP_ID, app_secret: LMF_APP_SECRET, device_id: ts+String(Math.floor(1000+Math.random()*9000)), rand_str: capParams.rand_str||LMF_RAND, timestamp: ts};
-    const capHeaders = (cap && cap.headers) || {};
-    const version = capParams.version || capQuery.version || capHeaders.version || capHeaders.Version || "1.0.0";
-    signed.version = version;
-    const sig = md5(Object.keys(signed).sort().map(k=>k+"="+signed[k]).join("&"));
-    const formObj = {app_id:signed.app_id, device_id:signed.device_id, rand_str:signed.rand_str, timestamp:ts, signature:sig};
-    formObj.version = version;
-    const form = buildQuery(formObj);
-    const tokenQuery = Object.assign({}, capQuery, {appType, version});
-    const tokenUrl = "https://lmf.lvmifo.com/api/5a60c77b79875?"+buildQuery(tokenQuery);
-    const replayUrl = cap && cap.url ? cap.url : tokenUrl;
-    const replayBody = cap && cap.body ? cap.body : form;
-    $task.fetch({url:replayUrl, method:"POST", headers:Object.assign({}, capHeaders, {"Content-Type":"application/x-www-form-urlencoded"}), body:replayBody}).then(r=>{
-      let j={}; try{j=JSON.parse(r.body);}catch(e){}
-      const tok = j.data && j.data.access_token;
-      if (tok) { const prevTok = $prefs.valueForKey("lmf_access_token"); if (prevTok && prevTok !== String(tok)) $prefs.setValueForKey(prevTok,"lmf_access_token_captured"); $prefs.setValueForKey(String(tok),"lmf_access_token"); if ($prefs.valueForKey("lmf_at_eq_access") === "1") $prefs.setValueForKey(String(tok), KEY_LMF_AT); console.log("绿蜜蜂 access-token 重放现签成功"); }
-      else { lmfFreshNote = "现签失败回退旧token "+diag(replayUrl,r,j); console.log("绿蜜蜂重放现签失败 "+diag(replayUrl,r,j)); }
-      startLmf();
-    }, e=>{ lmfFreshNote="现签失败回退旧token "+errStr(e).slice(0,120); console.log("绿蜜蜂重放请求失败 "+errStr(e)); startLmf(); });
-  })();
+  startLmf();
   let hsyAccts = {}; try { hsyAccts = JSON.parse($prefs.valueForKey("hsy_accounts") || "{}"); } catch (e) {}
   const hsyAll = Object.keys(hsyAccts).map(u => ({ user: u, headers: cleanH(hsyAccts[u].headers || {}), params: hsyAccts[u].params || {}, urls: hsyAccts[u].urls || {}, platform: hsyAccts[u].platform || "", capturedAt: Number(hsyAccts[u].capturedAt || 0), label: "猿回收" + (hsyAccts[u].platform ? "(" + hsyAccts[u].platform + ")" : "") }));
   const hsyList = hsyAll;
