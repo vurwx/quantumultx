@@ -1,4 +1,4 @@
-// v44: 绿蜜蜂双端（支付宝/微信分开账号，按 appType/UA 分槽，打开任一端即签该端）。v43: access/user token 配对寿命2小时，只换 access 必 code=-14。去掉重放现签；打开小程序抓到配对 token 当场签到，08:35 只用当天配对 token。
+// v45: 通知顺序 猿回收(微信)→猿回收(支付宝)→绿蜜蜂(微信)→绿蜜蜂(支付宝)。v44: 绿蜜蜂双端（支付宝/微信分开账号，按 appType/UA 分槽，打开任一端即签该端）。v43: access/user token 配对寿命2小时，只换 access 必 code=-14。去掉重放现签；打开小程序抓到配对 token 当场签到，08:35 只用当天配对 token。
 // v42: 原样重放抓包请求拿新 token，不自签。v41: 签名不含 version 试一轮。v40: 抓包存请求头，version 从头里取；现签带抓包头。v39: version 依次试 2.0.0/1.0/2.0/3.0.0/1，哪个过用哪个并记住。v38: version 同时放 URL query 和请求头。v37: version 抓包没有就补 1.0.0 进签名和 body。v36: 现签失败日志带抓包键名诊断 version 在哪。v35: version 参数从抓包 URL query 也取（body 没有时），现签不再缺 version。v34: 现签 access-token 后同步 at 参数（抓包时 at 与 access-token 相同才同步，lmf_at_eq_access 标记此前存了没用）；JSON body 里的 at 也刷新；现签 token 签到回 -996 时自动用抓包 token 重试一次（抓包 token 先备份不被现签覆盖丢失）。未实测前不算修好，以明细入账为准。
 // 猿回收（回收猿）+ 绿蜜蜂回收 自动签到 v29（v28 实测绿蜜蜂缺 access-token 头、猿回收授权失败：conf 只有 script-request-body 抓不到请求头，v29 conf 加 script-request-header 且 at 同步写 access-token 头。绿蜜蜂签到 m=toSign：公开脚本 lcmovie/YYB-GO-Script-i wx-script/lmf.py 实证，v27 用 m=signInEveryDay 是错的动作名；已签看 data.is_sign=="yes"；失败通知带 msg 原文+body 摘要且结果放正文不截断）
 // v8 抓取已通（猿回收登录态+动作均保存），但 Gist 上是按逻辑重构的版本、与本地 v8 有实质差异导致重放全失败：
@@ -238,7 +238,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   function finish() {
     if (--pending > 0) return;
     const byLabel = {}; results.forEach(x => { const m = x.match(/^(猿回收\([^)]+\)|绿蜜蜂\([^)]+\)|绿蜜蜂|猿回收)/); const k = m ? m[1] : x; const bad = /失败|失效|⚠️/.test(x); if (!byLabel[k] || (byLabel[k].bad && !bad)) byLabel[k] = { x, bad }; });
-    const deduped = Object.keys(byLabel).map(k => byLabel[k].x);
+    const order = ["猿回收(微信)","猿回收(支付宝)","绿蜜蜂(微信)","绿蜜蜂(支付宝)"]; const deduped = Object.keys(byLabel).sort((a,b)=>{const ia=order.indexOf(a),ib=order.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib);}).map(k => byLabel[k].x);
     console.log(deduped.join("；")); notify("回收签到", deduped.some(x => /失败|失效|⚠️/.test(x)) ? "有失败，看正文 ❌" : "完成 ✅", deduped.join("\n") || "无结果");
     $done();
   }
