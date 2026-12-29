@@ -1,3 +1,4 @@
+// v20: 打开时今日已签也通知一次（每天一次），不再静默像没自动签；触发条件不满足时打 console 原因。脚本链接加 ?v=20 破 QX 脚本缓存（更新资源不刷新同 URL 脚本缓存是打开没反应的可能原因之一）。
 // 永璞小岛自动签到 v19（打开小程序抓到登录态当场自动签，不用手动跑 task；失败打 console 日志供晨检。原 v14（成功/已签通知只报一句+余额，失败才带诊断。原 v13：v12 实测 fresh-auth 仍 401：登录态确已失效。v13 任意 coffee.yongpu.cn 请求都抓 Authorization 不限路径、响应 token 不再擅自拼 Bearer 按原请求头格式套用、存抓取时间新登录态优先试；打开签到页刷新一次后自动更新，之后不用手动）
 // v10（重放用抓动作时那套请求头 act.headers，只用最新登录态覆盖 Authorization/token/Cookie；去掉 calendar/config 预请求避免轮换 token；刷新 body 里的时间字段）
 const NAME = "永璞小岛签到";
@@ -5,7 +6,7 @@ const HDR_KEY = "yongpu_coffee_headers";
 const ACT_KEY = "yongpu_coffee_action";
 const NOTIFIED_KEY = "yongpu_coffee_notified_date";
 const QRY_KEY = "yongpu_coffee_query";
-const VER = "v19";
+const VER = "v20";
 function diag(url, r, j) {
   const mm = String(url).match(/^https?:\/\/([^/]+)([^?]*)/) || [];
   const host = mm[1] || "", path = mm[2] || String(url).split("?")[0];
@@ -173,6 +174,9 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     }, e => { log("打开签到请求失败 " + String(e)); notify("签到失败 ❌", "打开触发 " + String(e)); done({}); });
   } else {
     if (hasAuth && store("yongpu_auth_failed") === "1" && store("yongpu_signed_notified_date") === today) { store("yongpu_auth_failed", ""); }
+    if (hasAuth && store("yongpu_signed_notified_date") === today && store("yongpu_open_notified_date") !== today) {
+      store("yongpu_open_notified_date", today); log("打开触发: 今日已签，通知一次"); notify("今日已签到 👌", store("yongpu_streak"));
+    } else if (hasAuth) log("打开触发未签: act="+(actObj&&actObj.url?"有":"无")+" signed="+store("yongpu_signed_notified_date")+" last_try_same="+(store("yongpu_last_try_auth")===authVal));
     done({});
   }
 } else {

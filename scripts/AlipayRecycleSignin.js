@@ -1,3 +1,4 @@
+// v49: 四项不要连续天数。猿只显示余额（center data.award_balance 实测微信1.06/支付宝3.93，getsigninfo 支付宝端无 balance 字段）；绿显示余额+积分（getUserInfo data.amount=3.24 与截图账户余额一致 + data.integral=396）。打开时今日已签也通知一次（每天每端一次，带余额积分），不再静默像没自动签。脚本链接加 ?v=49 破 QX 脚本缓存。
 // v48: 四项统一连续天数+积分/余额（实测字段：绿 data.sign_in_day + getUserInfo data.integral；猿 data.thisturn + data.balance元，旧通用提取漏 thisturn 且 balance<50 被过滤、sign_data 奖励表干扰天数）。已签也查状态+用户信息刷新，不再短路用空存值。绿打开小程序任意 scl 接口抓到配对 token 即签（不限 getSignInEveryDayInfo 请求），新 token 重置防抖。v47: 通知格式统一四项（猿微信/猿支付宝/绿微信/绿支付宝）：成功/已签都带能拿到的连续天数+积分，拿不到不带；已签短路复用上次存的天数积分。v46: 修微信端未抓到：分槽存取括号 bug（KEY_LMF)+S 写进无后缀键，微信槽永远空）；签到接口实际是 /api/5dca57afa379e?m=getSignInEveryDayInfo，URL 无 SignInEveryDay 字样，打开即签/模板保存触发条件改为认 m=getSignInEveryDayInfo。v45: 通知顺序 猿回收(微信)→猿回收(支付宝)→绿蜜蜂(微信)→绿蜜蜂(支付宝)。v44: 绿蜜蜂双端（支付宝/微信分开账号，按 appType/UA 分槽，打开任一端即签该端）。v43: access/user token 配对寿命2小时，只换 access 必 code=-14。去掉重放现签；打开小程序抓到配对 token 当场签到，08:35 只用当天配对 token。
 // v42: 原样重放抓包请求拿新 token，不自签。v41: 签名不含 version 试一轮。v40: 抓包存请求头，version 从头里取；现签带抓包头。v39: version 依次试 2.0.0/1.0/2.0/3.0.0/1，哪个过用哪个并记住。v38: version 同时放 URL query 和请求头。v37: version 抓包没有就补 1.0.0 进签名和 body。v36: 现签失败日志带抓包键名诊断 version 在哪。v35: version 参数从抓包 URL query 也取（body 没有时），现签不再缺 version。v34: 现签 access-token 后同步 at 参数（抓包时 at 与 access-token 相同才同步，lmf_at_eq_access 标记此前存了没用）；JSON body 里的 at 也刷新；现签 token 签到回 -996 时自动用抓包 token 重试一次（抓包 token 先备份不被现签覆盖丢失）。未实测前不算修好，以明细入账为准。
 // 猿回收（回收猿）+ 绿蜜蜂回收 自动签到 v29（v28 实测绿蜜蜂缺 access-token 头、猿回收授权失败：conf 只有 script-request-body 抓不到请求头，v29 conf 加 script-request-header 且 at 同步写 access-token 头。绿蜜蜂签到 m=toSign：公开脚本 lcmovie/YYB-GO-Script-i wx-script/lmf.py 实证，v27 用 m=signInEveryDay 是错的动作名；已签看 data.is_sign=="yes"；失败通知带 msg 原文+body 摘要且结果放正文不截断）
@@ -22,7 +23,7 @@ const KEY_HSY_PARAMS = "hsy_signin_params";
 const KEY_HSY_BODY = "hsy_signin_body";
 const KEY_LMF_AT = "lmf_signin_at";
 const KEY_LMF_REQ = "lmf_signin_req";
-const VER = "v48";
+const VER = "v49";
 const LMF_APP_ID="75762944";
 const LMF_APP_SECRET="ZNsLuCwAnnrDuQuyvTQcGpthsmASHSeG";
 const LMF_RAND="lv_mi_feng_uni_app";
@@ -76,18 +77,16 @@ function extraInfo() {
   return parts.length ? " " + parts.join(" ") : "";
 }
 function lmfExtra(info, user) {
-  const d = (info && info.data) || {}, u = (user && user.data) || {};
-  const days = d.sign_in_day !== undefined ? d.sign_in_day : d.in_day;
+  const u = (user && user.data) || {};
   const parts = [];
-  if (days !== undefined && days !== null && days !== "") parts.push("连续" + days + "天");
+  if (u.amount !== undefined && u.amount !== null && u.amount !== "") parts.push("余额 " + u.amount + "元");
   if (u.integral !== undefined && u.integral !== null && u.integral !== "") parts.push("积分 " + u.integral);
-  return parts.length ? " " + parts.join(" ") : extraInfo(info);
+  return parts.length ? " " + parts.join(" ") : "";
 }
-function hsyExtra(j) {
-  const d = (j && j.data) || {}; const parts = [];
-  if (d.thisturn !== undefined && d.thisturn !== null && d.thisturn !== "") parts.push("连续" + d.thisturn + "天");
-  if (d.balance !== undefined && d.balance !== null && d.balance !== "") parts.push("余额 " + d.balance + "元");
-  return parts.length ? " " + parts.join(" ") : extraInfo(j);
+function hsyExtra(j, center) {
+  const d = (j && j.data) || {}, c = (center && center.data) || {};
+  const bal = c.award_balance !== undefined ? c.award_balance : d.balance;
+  return (bal !== undefined && bal !== null && bal !== "") ? " 余额 " + bal + "元" : "";
 }
 function md5cycle(x, k) {
   let a = x[0], b = x[1], c = x[2], d = x[3];
@@ -244,7 +243,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   const lastTry=Number($prefs.valueForKey("lmf_capture_try"+S)||0);
   const tokMark=capAccess?String(capAccess).slice(-12):"";
   const tokChanged=tokMark&&$prefs.valueForKey("lmf_capture_tok"+S)!==tokMark;
-  const extraDone=/连续/.test($prefs.valueForKey("lmf_extra"+S)||"")&&/积分/.test($prefs.valueForKey("lmf_extra"+S)||"");
+  const extraDone=/余额/.test($prefs.valueForKey("lmf_extra"+S)||"")&&/积分/.test($prefs.valueForKey("lmf_extra"+S)||"");
   const needSign=$prefs.valueForKey("lmf_signed_date"+S)!==today||!extraDone;
   if(/hshou\.net|lvmifo\.com/.test(url)&&/\/api\//.test(url)&&capAccess&&capUser&&needSign&&(tokChanged||Date.now()-lastTry>600000)){
     $prefs.setValueForKey(String(Date.now()),"lmf_capture_try"+S);
@@ -273,6 +272,15 @@ if (typeof $request !== "undefined" && $request && $request.url) {
         }else{notify("回收签到",lmfLabel+"签到失败 ❌","code="+(j2.code!==undefined?j2.code:"?")+" "+(j2.msg||j2.message||""));$done({});}
       },e=>{notify("回收签到",lmfLabel+"请求失败 ❌",errStr(e));$done({});});
     },e=>{notify("回收签到",lmfLabel+"请求失败 ❌",errStr(e));$done({});});
+  } else if(/hshou\.net|lvmifo\.com/.test(url)&&/\/api\//.test(url)&&capAccess&&capUser&&$prefs.valueForKey("lmf_signed_date"+S)===today&&$prefs.valueForKey("lmf_open_notified"+S)!==today){
+    $prefs.setValueForKey(today,"lmf_open_notified"+S);
+    console.log("回收签到 "+VER+" 打开触发: "+lmfLabel+"今日已签，通知一次");
+    let hdrs2={}; try{hdrs2=cleanH(JSON.parse($prefs.valueForKey(KEY_LMF+S)||"{}"));}catch(e){}
+    hdrs2=Object.assign({},hdrs2,{"access-token":capAccess,"user-token":capUser});
+    let tpl2=null; try{tpl2=JSON.parse($prefs.valueForKey(KEY_LMF_REQ+S)||"null");}catch(e){}
+    const base2=(tpl2&&tpl2.url)?tpl2.url:url;
+    const url2=/[?&]m=[^&]*/.test(base2)?base2.replace(/([?&]m=)[^&]*/,"$1getUserInfo"):base2+(base2.indexOf("?")>=0?"&":"?")+"m=getUserInfo";
+    $task.fetch({url:url2,method:((tpl2&&tpl2.method)||"GET").toUpperCase(),headers:Object.assign({},(tpl2&&tpl2.headers)||{},hdrs2),body:(tpl2&&tpl2.body)||undefined}).then(ru=>{let ju={};try{ju=JSON.parse(ru.body);}catch(e){}const ex=lmfExtra(null,ju)||($prefs.valueForKey("lmf_extra"+S)||"");if(ex)$prefs.setValueForKey(ex,"lmf_extra"+S);notify("回收签到",lmfLabel+"今日已签到 👌",ex.trim());$done({});},()=>{notify("回收签到",lmfLabel+"今日已签到 👌",($prefs.valueForKey("lmf_extra"+S)||"").trim());$done({});});
   } else $done({});
 } else {
   console.log("回收签到 " + VER + " 运行中");
@@ -399,11 +407,12 @@ if (typeof $request !== "undefined" && $request && $request.url) {
         return "https://www.52bjy.com/api/app/hsy.php?" + buildQuery(params);
       };
       const hsyOk = j => j.isSucess === true || j.is_success === true || String(j.isSucess) === "true" || String(j.is_success) === "true";
-      const hsyVerify = (j2, r2) => { $task.fetch({ url: mk("getsigninfo"), method: "GET", headers }).then(r3 => { let j3 = {}; try { j3 = JSON.parse(r3.body); } catch (e) {} const st3 = j3.data || {}; if (String(st3.hassign) === "1") { $prefs.setValueForKey(hsyExtra(j3),"hsy_extra_"+acct.label); results.push(acct.label + "签到成功 🎉"+hsyExtra(j3)); } else if (hsyOk(j2)) results.push(acct.label + "⚠️ 接口回成功但回查未见今日签到 " + diag(mk("qiandao"), r2, j2)); else results.push(acct.label + "签到失败 ❌ " + (j2.message || "") + " 原样重放=" + (acct.urls && acct.urls.qiandao ? "有" : "无")); finish(); }, () => { results.push(hsyOk(j2) ? acct.label + "⚠️ 已发签到请求但回查失败" : acct.label + "签到失败 ❌ " + diag(mk("qiandao"), r2, j2)); finish(); }); };
+      const hsyDone = (label, jSign) => { $task.fetch({ url: mk("center"), method: "GET", headers }).then(rc => { let jc = {}; try { jc = JSON.parse(rc.body); } catch (e) {} const ex = hsyExtra(jSign, jc); $prefs.setValueForKey(ex,"hsy_extra_"+acct.label); results.push(label+ex); finish(); }, () => { const ex = hsyExtra(jSign, null); $prefs.setValueForKey(ex,"hsy_extra_"+acct.label); results.push(label+ex); finish(); }); };
+      const hsyVerify = (j2, r2) => { $task.fetch({ url: mk("getsigninfo"), method: "GET", headers }).then(r3 => { let j3 = {}; try { j3 = JSON.parse(r3.body); } catch (e) {} const st3 = j3.data || {}; if (String(st3.hassign) === "1") { hsyDone(acct.label + "签到成功 🎉", j3); } else if (hsyOk(j2)) { results.push(acct.label + "⚠️ 接口回成功但回查未见今日签到 " + diag(mk("qiandao"), r2, j2)); finish(); } else { results.push(acct.label + "签到失败 ❌ " + (j2.message || "") + " 原样重放=" + (acct.urls && acct.urls.qiandao ? "有" : "无")); finish(); } }, () => { results.push(hsyOk(j2) ? acct.label + "⚠️ 已发签到请求但回查失败" : acct.label + "签到失败 ❌ " + diag(mk("qiandao"), r2, j2)); finish(); }); };
       $task.fetch({ url: mk("getsigninfo"), method: "GET", headers }).then(r => {
         let j = {}; try { j = JSON.parse(r.body); } catch (e) {}
         const st = j.data || {};
-        if (String(st.hassign) === "1") { $prefs.setValueForKey(hsyExtra(j),"hsy_extra_"+acct.label); results.push(acct.label + "今日已签到 👌"+hsyExtra(j)); finish(); return; }
+        if (String(st.hassign) === "1") { hsyDone(acct.label + "今日已签到 👌", j); return; }
         $task.fetch({ url: mk("qiandao"), method: "GET", headers }).then(r2 => {
           let j2 = {}; try { j2 = JSON.parse(r2.body); } catch (e) {}
           hsyVerify(j2, r2);
