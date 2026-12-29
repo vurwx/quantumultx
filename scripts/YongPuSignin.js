@@ -1,11 +1,11 @@
-// 永璞小岛自动签到 v14（成功/已签通知只报一句+余额，失败才带诊断。原 v13：v12 实测 fresh-auth 仍 401：登录态确已失效。v13 任意 coffee.yongpu.cn 请求都抓 Authorization 不限路径、响应 token 不再擅自拼 Bearer 按原请求头格式套用、存抓取时间新登录态优先试；打开签到页刷新一次后自动更新，之后不用手动）
+// 永璞小岛自动签到 v19（打开小程序抓到登录态当场自动签，不用手动跑 task；失败打 console 日志供晨检。原 v14（成功/已签通知只报一句+余额，失败才带诊断。原 v13：v12 实测 fresh-auth 仍 401：登录态确已失效。v13 任意 coffee.yongpu.cn 请求都抓 Authorization 不限路径、响应 token 不再擅自拼 Bearer 按原请求头格式套用、存抓取时间新登录态优先试；打开签到页刷新一次后自动更新，之后不用手动）
 // v10（重放用抓动作时那套请求头 act.headers，只用最新登录态覆盖 Authorization/token/Cookie；去掉 calendar/config 预请求避免轮换 token；刷新 body 里的时间字段）
 const NAME = "永璞小岛签到";
 const HDR_KEY = "yongpu_coffee_headers";
 const ACT_KEY = "yongpu_coffee_action";
 const NOTIFIED_KEY = "yongpu_coffee_notified_date";
 const QRY_KEY = "yongpu_coffee_query";
-const VER = "v18";
+const VER = "v19";
 function diag(url, r, j) {
   const mm = String(url).match(/^https?:\/\/([^/]+)([^?]*)/) || [];
   const host = mm[1] || "", path = mm[2] || String(url).split("?")[0];
@@ -13,6 +13,7 @@ function diag(url, r, j) {
   return host + path + " HTTP" + (r ? r.statusCode : "?") + " code=" + (j && j.code !== undefined ? j.code : "?") + (msg ? " msg=" + String(msg).slice(0, 100) : "") + (!msg && r && r.body ? " body=" + String(r.body).replace(/\s+/g, " ").slice(0, 120) : "");
 }
 function notify(sub, body) { $notify(NAME, sub, body || ""); }
+function log(m) { try { console.log("[永璞 " + VER + "] " + m); } catch (e) {} }
 function store(k, v) { if (v === undefined) return $prefs.valueForKey(k) || ""; $prefs.setValueForKey(v, k); }
 function done(v) { $done(v || {}); }
 function pickStreak(obj) {
@@ -98,7 +99,7 @@ if (typeof $response !== "undefined" && $response && typeof $request !== "undefi
           let prevUrl = "";
           try { prevUrl = JSON.parse(prev || "{}").url || ""; } catch (e) {}
           store(ACT_KEY, JSON.stringify({ url: reqUrl, method: $request.method, headers: cleanHeaders($request.headers || {}), body: $request.body || "", capturedAt: Date.now() }));
-          if (prevUrl !== reqUrl) notify("已确认真签到动作 ✅", "");
+          store("yongpu_signed_notified_date", todayStr()); log("抓到真签到动作并标记今日已签 " + reqUrl.split("?")[0]); if (prevUrl !== reqUrl) notify("已确认真签到动作 ✅", "");
         } else if (!isAuthUrl && ($request.method || "GET").toUpperCase() !== "GET" && codeOk && /point|integral|score|reward|积分/i.test($response.body || "") && JSON.stringify(bj.data || "").length > 10) {
           // 疑似签到但 URL 不像签到接口：只报 URL 不存动作，避免再误认；截图可据此补白名单
           const diagKey = "yongpu_coffee_diag_url";
@@ -141,17 +142,44 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     }
   } catch (e) {}
   const today = todayStr();
-  if (hasAuth && store("yongpu_auth_failed") === "1") { store("yongpu_auth_failed", ""); store(NOTIFIED_KEY, today); notify("已抓到新登录态 ✅", ""); }
-  else if (hasAuth && store(NOTIFIED_KEY) !== today) {
-    store(NOTIFIED_KEY, today);
-    notify("已抓到登录态 ✅", "");
+  // 打开小程序就签：抓到登录态当场重放签到动作，不用手动跑 task。
+  // 同一登录态只试一次（防打开时一串请求重复签）；token 轮换后新值可再试。
+  let actObj = null; try { actObj = JSON.parse(store(ACT_KEY) || "null"); } catch (e) {}
+  const authVal = (() => { for (const k in headers) if (/authorization|token/i.test(k)) return String(headers[k]); return ""; })();
+  const isSignReq = actObj && actObj.url && actObj.url.split("?")[0] === url.split("?")[0] && method !== "GET";
+  if (hasAuth && actObj && actObj.url && !isSignReq && store("yongpu_signed_notified_date") !== today && store("yongpu_last_try_auth") !== authVal) {
+    store("yongpu_last_try_auth", authVal);
+    store("yongpu_auth_failed", "");
+    const h = Object.assign({}, actObj.headers || {});
+    for (const k in headers) if (/authorization|token|cookie/i.test(k)) h[k] = headers[k];
+    for (const k in h) if (/^__/.test(k)) delete h[k];
+    const opts = { url: actObj.url, method: actObj.method || "POST", headers: h };
+    if (actObj.body) opts.body = actObj.body;
+    log("打开小程序触发自动签到 " + actObj.url.split("?")[0]);
+    $task.fetch(opts).then(r => {
+      let j = {}; try { j = JSON.parse(r.body); } catch (e) {}
+      const msg = j.message || j.msg || j.error || "";
+      const code = j.code !== undefined ? j.code : "";
+      if (/已签|重复|already/i.test(msg + String(r.body || "").slice(0, 200))) {
+        store("yongpu_signed_notified_date", today); log("打开签到: 今日已签到"); notify("今日已签到 👌", store("yongpu_streak"));
+      } else if (r.statusCode >= 200 && r.statusCode < 300 && (String(code) === "0" || String(code) === "200")) {
+        store("yongpu_signed_notified_date", today); log("打开签到: 成功 " + diag(actObj.url, r, j)); notify("签到成功 🎉", pickStreak(j) || store("yongpu_streak"));
+      } else {
+        log("打开签到失败 " + diag(actObj.url, r, j));
+        if (r.statusCode === 401 || r.statusCode === 403 || /登录|过期|unauthor|token/i.test(msg)) store("yongpu_auth_failed", "1");
+        notify("签到失败 ❌", diag(actObj.url, r, j) + " 打开触发");
+      }
+      done({});
+    }, e => { log("打开签到请求失败 " + String(e)); notify("签到失败 ❌", "打开触发 " + String(e)); done({}); });
+  } else {
+    if (hasAuth && store("yongpu_auth_failed") === "1" && store("yongpu_signed_notified_date") === today) { store("yongpu_auth_failed", ""); }
+    done({});
   }
-  done({});
 } else {
   const hdrRaw = store(HDR_KEY);
   const actRaw = store(ACT_KEY);
-  if (!hdrRaw) { notify("未抓到登录态 ⚠️", "请打开永璞小岛进签到页抓一次"); done(); }
-  else if (!actRaw) { notify("未抓到签到动作 ⚠️", "请手动签一次抓签到请求"); done(); }
+  if (!hdrRaw) { log("task失败: 未抓到登录态"); notify("未抓到登录态 ⚠️", "请打开永璞小岛进签到页抓一次"); done(); }
+  else if (!actRaw) { log("task失败: 未抓到签到动作"); notify("未抓到签到动作 ⚠️", "请手动签一次抓签到请求"); done(); }
   else {
     let headers = {}, act = {};
     try { headers = JSON.parse(hdrRaw); } catch (e) {}
@@ -167,12 +195,12 @@ if (typeof $request !== "undefined" && $request && $request.url) {
       $task.fetch(opts).then(r => {
         let j = {}; try { j = JSON.parse(r.body); } catch (e) {}
         cb(r, j, label);
-      }, e => { notify("请求失败 ❌", label + " " + String(e)); done(); });
+      }, e => { log("task请求失败 " + label + " " + String(e)); notify("请求失败 ❌", label + " " + String(e)); done(); });
     };
     const signedKey = "yongpu_signed_notified_date", failKey = "yongpu_fail_notified_date";
     if (store(signedKey) === todayStr()) { done(); return; }
-    const notifySigned = (sub, body) => { if (store(signedKey) !== todayStr()) { store(signedKey, todayStr()); notify(sub, body); } };
-    const notifyFail = (sub, body) => { if (new Date().getHours() >= 20 && store(failKey) !== todayStr()) { store(failKey, todayStr()); notify(sub, body); } };
+    const notifySigned = (sub, body) => { log("task签到结果 " + sub); if (store(signedKey) !== todayStr()) { store(signedKey, todayStr()); notify(sub, body); } };
+    const notifyFail = (sub, body) => { log("task签到失败 " + sub + " " + (body || "")); if (new Date().getHours() >= 20 && store(failKey) !== todayStr()) { store(failKey, todayStr()); notify(sub, body); } };
     const verifyThen = (headSub, r, j, label) => {
       const bal = pickBalance(j);
       const qryRaw = store(QRY_KEY);
