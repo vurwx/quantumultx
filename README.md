@@ -1,4 +1,4 @@
-# quantumultx-tasks
+# quantumultx
 
 hachi 的 Quantumult X 签到任务合集。
 
@@ -7,7 +7,7 @@ hachi 的 Quantumult X 签到任务合集。
 在 QX 任务订阅里添加 gallery：
 
 ```
-https://raw.githubusercontent.com/vurwx/quantumultx-tasks/main/gallery.json
+https://raw.githubusercontent.com/vurwx/quantumultx/main/gallery.json
 ```
 
 ## 内容
