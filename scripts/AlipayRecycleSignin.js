@@ -1,3 +1,4 @@
+// v50: 修打开时已签通知重复4次。根因：已签分支写标记后异步 fetch getUserInfo 才通知/$done，打开小程序并发多条 /api/ 请求（conf 还有 header+body 双触发）都在标记生效前通过检查，各自通知。改：标记值带唯一 claim（today|随机），已签且存有余额积分时同步通知立即 $done（同永璞 v20 只发一次的模式，不再 fetch）；签成功/已签走 finishWith 时先 claim 再 fetch，通知前随机延迟后重读标记，只有 claim 仍是自己的实例才通知（并发实例互相覆盖，最后写入/最先落盘者胜，其余静默）；失败通知同样按 open_lock 归属去重；当天已通知过（旧格式 today 或 today|claim）不再通知。链接 ?v=50。
 // v49: 四项不要连续天数。猿只显示余额（center data.award_balance 实测微信1.06/支付宝3.93，getsigninfo 支付宝端无 balance 字段）；绿显示余额+积分（getUserInfo data.amount=3.24 与截图账户余额一致 + data.integral=396）。打开时今日已签也通知一次（每天每端一次，带余额积分），不再静默像没自动签。脚本链接加 ?v=49 破 QX 脚本缓存。
 // v48: 四项统一连续天数+积分/余额（实测字段：绿 data.sign_in_day + getUserInfo data.integral；猿 data.thisturn + data.balance元，旧通用提取漏 thisturn 且 balance<50 被过滤、sign_data 奖励表干扰天数）。已签也查状态+用户信息刷新，不再短路用空存值。绿打开小程序任意 scl 接口抓到配对 token 即签（不限 getSignInEveryDayInfo 请求），新 token 重置防抖。v47: 通知格式统一四项（猿微信/猿支付宝/绿微信/绿支付宝）：成功/已签都带能拿到的连续天数+积分，拿不到不带；已签短路复用上次存的天数积分。v46: 修微信端未抓到：分槽存取括号 bug（KEY_LMF)+S 写进无后缀键，微信槽永远空）；签到接口实际是 /api/5dca57afa379e?m=getSignInEveryDayInfo，URL 无 SignInEveryDay 字样，打开即签/模板保存触发条件改为认 m=getSignInEveryDayInfo。v45: 通知顺序 猿回收(微信)→猿回收(支付宝)→绿蜜蜂(微信)→绿蜜蜂(支付宝)。v44: 绿蜜蜂双端（支付宝/微信分开账号，按 appType/UA 分槽，打开任一端即签该端）。v43: access/user token 配对寿命2小时，只换 access 必 code=-14。去掉重放现签；打开小程序抓到配对 token 当场签到，08:35 只用当天配对 token。
 // v42: 原样重放抓包请求拿新 token，不自签。v41: 签名不含 version 试一轮。v40: 抓包存请求头，version 从头里取；现签带抓包头。v39: version 依次试 2.0.0/1.0/2.0/3.0.0/1，哪个过用哪个并记住。v38: version 同时放 URL query 和请求头。v37: version 抓包没有就补 1.0.0 进签名和 body。v36: 现签失败日志带抓包键名诊断 version 在哪。v35: version 参数从抓包 URL query 也取（body 没有时），现签不再缺 version。v34: 现签 access-token 后同步 at 参数（抓包时 at 与 access-token 相同才同步，lmf_at_eq_access 标记此前存了没用）；JSON body 里的 at 也刷新；现签 token 签到回 -996 时自动用抓包 token 重试一次（抓包 token 先备份不被现签覆盖丢失）。未实测前不算修好，以明细入账为准。
@@ -23,7 +24,7 @@ const KEY_HSY_PARAMS = "hsy_signin_params";
 const KEY_HSY_BODY = "hsy_signin_body";
 const KEY_LMF_AT = "lmf_signin_at";
 const KEY_LMF_REQ = "lmf_signin_req";
-const VER = "v49";
+const VER = "v50";
 const LMF_APP_ID="75762944";
 const LMF_APP_SECRET="ZNsLuCwAnnrDuQuyvTQcGpthsmASHSeG";
 const LMF_RAND="lv_mi_feng_uni_app";
@@ -245,7 +246,14 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   const tokChanged=tokMark&&$prefs.valueForKey("lmf_capture_tok"+S)!==tokMark;
   const extraDone=/余额/.test($prefs.valueForKey("lmf_extra"+S)||"")&&/积分/.test($prefs.valueForKey("lmf_extra"+S)||"");
   const needSign=$prefs.valueForKey("lmf_signed_date"+S)!==today||!extraDone;
+  const claimId=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+  const openClaim=today+"|"+claimId;
+  const openPrev=String($prefs.valueForKey("lmf_open_notified"+S)||"");
+  const openDone=openPrev===today||openPrev.indexOf(today+"|")===0;
+  const iAmLast=()=>$prefs.valueForKey("lmf_open_lock"+S)===claimId;
+  const claimMine=()=>!openDone&&$prefs.valueForKey("lmf_open_notified"+S)===openClaim;
   if(/hshou\.net|lvmifo\.com/.test(url)&&/\/api\//.test(url)&&capAccess&&capUser&&needSign&&(tokChanged||Date.now()-lastTry>600000)){
+    $prefs.setValueForKey(claimId,"lmf_open_lock"+S);
     $prefs.setValueForKey(String(Date.now()),"lmf_capture_try"+S);
     $prefs.setValueForKey(tokMark,"lmf_capture_tok"+S);
     $prefs.setValueForKey(String(Date.now()),"lmf_pair_at"+S);
@@ -256,31 +264,38 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     const mkUrl=m=>/[?&]m=[^&]*/.test(baseUrl)?baseUrl.replace(/([?&]m=)[^&]*/,"$1"+m):baseUrl+(baseUrl.indexOf("?")>=0?"&":"?")+"m="+m;
     const method=((tpl&&tpl.method)||"GET").toUpperCase();
     const fetchM=m=>{const o={url:mkUrl(m),method,headers:Object.assign({},(tpl&&tpl.headers)||{},hdrs)}; let b=(tpl&&tpl.body)||""; if(b&&/([?&]|^)m=[^&]*/.test(b))b=b.replace(/((?:[?&]|^)m=)[^&]*/,"$1"+m); if(b)o.body=b; return $task.fetch(o);};
-    const finishWith=(title,info)=>{fetchM("getUserInfo").then(ru=>{let ju={};try{ju=JSON.parse(ru.body);}catch(e){}const ex=lmfExtra(info,ju);$prefs.setValueForKey(today,"lmf_signed_date"+S);$prefs.setValueForKey(ex,"lmf_extra"+S);notify("回收签到",title,ex.trim());$done({});},()=>{const ex=lmfExtra(info,null);$prefs.setValueForKey(today,"lmf_signed_date"+S);$prefs.setValueForKey(ex,"lmf_extra"+S);notify("回收签到",title,ex.trim());$done({});});};
+    const finishWith=(title,info)=>{if(!openDone)$prefs.setValueForKey(openClaim,"lmf_open_notified"+S);const settle=ex=>{$prefs.setValueForKey(today,"lmf_signed_date"+S);$prefs.setValueForKey(ex,"lmf_extra"+S);const go=()=>{if(claimMine())notify("回收签到",title,ex.trim());$done({});};if(typeof setTimeout==="function")setTimeout(go,300+Math.random()*900);else go();};fetchM("getUserInfo").then(ru=>{let ju={};try{ju=JSON.parse(ru.body);}catch(e){}settle(lmfExtra(info,ju));},()=>settle(lmfExtra(info,null)));};
     fetchM("getSignInEveryDayInfo").then(r1=>{
       let j1={}; try{j1=JSON.parse(r1.body);}catch(e){}
       const st=j1.data||{};
       if(String(st.is_sign).toLowerCase()==="yes"||st.is_sign_in_today){finishWith(lmfLabel+"今日已签到 👌",j1);return;}
-      if(String(j1.code)!=="1"&&!j1.data){notify("回收签到",lmfLabel+"签到失败 ❌","code="+(j1.code!==undefined?j1.code:"?")+" "+(j1.msg||j1.message||""));$done({});return;}
+      if(String(j1.code)!=="1"&&!j1.data){if(iAmLast())notify("回收签到",lmfLabel+"签到失败 ❌","code="+(j1.code!==undefined?j1.code:"?")+" "+(j1.msg||j1.message||""));$done({});return;}
       fetchM("toSign").then(r2=>{
         let j2={}; try{j2=JSON.parse(r2.body);}catch(e){}
         if(String(j2.code)==="1"||/已签|重复/.test(j2.msg||j2.message||"")){
           fetchM("getSignInEveryDayInfo").then(r3=>{let j3={};try{j3=JSON.parse(r3.body);}catch(e){}const st3=j3.data||{};
             if(String(st3.is_sign).toLowerCase()==="yes"||st3.is_sign_in_today){finishWith(lmfLabel+"签到成功 🎉",j3);}
-            else {notify("回收签到",lmfLabel+" ⚠️","接口回成功但回查未见今日签到，请手动确认");$done({});}
-            },()=>{notify("回收签到",lmfLabel+" ⚠️","已发签到请求但回查失败，请手动确认");$done({});});
-        }else{notify("回收签到",lmfLabel+"签到失败 ❌","code="+(j2.code!==undefined?j2.code:"?")+" "+(j2.msg||j2.message||""));$done({});}
-      },e=>{notify("回收签到",lmfLabel+"请求失败 ❌",errStr(e));$done({});});
-    },e=>{notify("回收签到",lmfLabel+"请求失败 ❌",errStr(e));$done({});});
-  } else if(/hshou\.net|lvmifo\.com/.test(url)&&/\/api\//.test(url)&&capAccess&&capUser&&$prefs.valueForKey("lmf_signed_date"+S)===today&&$prefs.valueForKey("lmf_open_notified"+S)!==today){
-    $prefs.setValueForKey(today,"lmf_open_notified"+S);
+            else {if(iAmLast())notify("回收签到",lmfLabel+" ⚠️","接口回成功但回查未见今日签到，请手动确认");$done({});}
+            },()=>{if(iAmLast())notify("回收签到",lmfLabel+" ⚠️","已发签到请求但回查失败，请手动确认");$done({});});
+        }else{if(iAmLast())notify("回收签到",lmfLabel+"签到失败 ❌","code="+(j2.code!==undefined?j2.code:"?")+" "+(j2.msg||j2.message||""));$done({});}
+      },e=>{if(iAmLast())notify("回收签到",lmfLabel+"请求失败 ❌",errStr(e));$done({});});
+    },e=>{if(iAmLast())notify("回收签到",lmfLabel+"请求失败 ❌",errStr(e));$done({});});
+  } else if(/hshou\.net|lvmifo\.com/.test(url)&&/\/api\//.test(url)&&capAccess&&capUser&&$prefs.valueForKey("lmf_signed_date"+S)===today&&!openDone){
+    $prefs.setValueForKey(openClaim,"lmf_open_notified"+S);
     console.log("回收签到 "+VER+" 打开触发: "+lmfLabel+"今日已签，通知一次");
-    let hdrs2={}; try{hdrs2=cleanH(JSON.parse($prefs.valueForKey(KEY_LMF+S)||"{}"));}catch(e){}
-    hdrs2=Object.assign({},hdrs2,{"access-token":capAccess,"user-token":capUser});
-    let tpl2=null; try{tpl2=JSON.parse($prefs.valueForKey(KEY_LMF_REQ+S)||"null");}catch(e){}
-    const base2=(tpl2&&tpl2.url)?tpl2.url:url;
-    const url2=/[?&]m=[^&]*/.test(base2)?base2.replace(/([?&]m=)[^&]*/,"$1getUserInfo"):base2+(base2.indexOf("?")>=0?"&":"?")+"m=getUserInfo";
-    $task.fetch({url:url2,method:((tpl2&&tpl2.method)||"GET").toUpperCase(),headers:Object.assign({},(tpl2&&tpl2.headers)||{},hdrs2),body:(tpl2&&tpl2.body)||undefined}).then(ru=>{let ju={};try{ju=JSON.parse(ru.body);}catch(e){}const ex=lmfExtra(null,ju)||($prefs.valueForKey("lmf_extra"+S)||"");if(ex)$prefs.setValueForKey(ex,"lmf_extra"+S);notify("回收签到",lmfLabel+"今日已签到 👌",ex.trim());$done({});},()=>{notify("回收签到",lmfLabel+"今日已签到 👌",($prefs.valueForKey("lmf_extra"+S)||"").trim());$done({});});
+    const storedExtra=$prefs.valueForKey("lmf_extra"+S)||"";
+    if(/余额/.test(storedExtra)&&/积分/.test(storedExtra)){
+      // 同步通知立即结束：不 fetch、不延迟 $done，并发请求随后看到标记直接跳过
+      notify("回收签到",lmfLabel+"今日已签到 👌",storedExtra.trim());$done({});
+    }else{
+      let hdrs2={}; try{hdrs2=cleanH(JSON.parse($prefs.valueForKey(KEY_LMF+S)||"{}"));}catch(e){}
+      hdrs2=Object.assign({},hdrs2,{"access-token":capAccess,"user-token":capUser});
+      let tpl2=null; try{tpl2=JSON.parse($prefs.valueForKey(KEY_LMF_REQ+S)||"null");}catch(e){}
+      const base2=(tpl2&&tpl2.url)?tpl2.url:url;
+      const url2=/[?&]m=[^&]*/.test(base2)?base2.replace(/([?&]m=)[^&]*/,"$1getUserInfo"):base2+(base2.indexOf("?")>=0?"&":"?")+"m=getUserInfo";
+      const settle2=ex=>{if(ex)$prefs.setValueForKey(ex,"lmf_extra"+S);const go=()=>{if(claimMine())notify("回收签到",lmfLabel+"今日已签到 👌",(ex||storedExtra).trim());$done({});};if(typeof setTimeout==="function")setTimeout(go,300+Math.random()*900);else go();};
+      $task.fetch({url:url2,method:((tpl2&&tpl2.method)||"GET").toUpperCase(),headers:Object.assign({},(tpl2&&tpl2.headers)||{},hdrs2),body:(tpl2&&tpl2.body)||undefined}).then(ru=>{let ju={};try{ju=JSON.parse(ru.body);}catch(e){}settle2(lmfExtra(null,ju));},()=>settle2(""));
+    }
   } else $done({});
 } else {
   console.log("回收签到 " + VER + " 运行中");
