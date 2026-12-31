@@ -1,3 +1,4 @@
+// v21: pickStreak 取 continuous/streak 字段中的最大值，不再取第一个 day 字段（曾报 1147，页面实际 1149）。
 // v20: 打开时今日已签也通知一次（每天一次），不再静默像没自动签；触发条件不满足时打 console 原因。脚本链接加 ?v=20 破 QX 脚本缓存（更新资源不刷新同 URL 脚本缓存是打开没反应的可能原因之一）。
 // 永璞小岛自动签到 v19（打开小程序抓到登录态当场自动签，不用手动跑 task；失败打 console 日志供晨检。原 v14（成功/已签通知只报一句+余额，失败才带诊断。原 v13：v12 实测 fresh-auth 仍 401：登录态确已失效。v13 任意 coffee.yongpu.cn 请求都抓 Authorization 不限路径、响应 token 不再擅自拼 Bearer 按原请求头格式套用、存抓取时间新登录态优先试；打开签到页刷新一次后自动更新，之后不用手动）
 // v10（重放用抓动作时那套请求头 act.headers，只用最新登录态覆盖 Authorization/token/Cookie；去掉 calendar/config 预请求避免轮换 token；刷新 body 里的时间字段）
@@ -6,7 +7,7 @@ const HDR_KEY = "yongpu_coffee_headers";
 const ACT_KEY = "yongpu_coffee_action";
 const NOTIFIED_KEY = "yongpu_coffee_notified_date";
 const QRY_KEY = "yongpu_coffee_query";
-const VER = "v20";
+const VER = "v21";
 function diag(url, r, j) {
   const mm = String(url).match(/^https?:\/\/([^/]+)([^?]*)/) || [];
   const host = mm[1] || "", path = mm[2] || String(url).split("?")[0];
@@ -18,16 +19,20 @@ function log(m) { try { console.log("[永璞 " + VER + "] " + m); } catch (e) {}
 function store(k, v) { if (v === undefined) return $prefs.valueForKey(k) || ""; $prefs.setValueForKey(v, k); }
 function done(v) { $done(v || {}); }
 function pickStreak(obj) {
-  let found = "";
+  const cands = [];
   (function walk(o, d) {
-    if (!o || typeof o !== "object" || d > 4 || found) return;
+    if (!o || typeof o !== "object" || d > 4) return;
     for (const k in o) {
       const v = o[k];
-      if (/day|streak|continuous/i.test(k) && (typeof v === "number" || /^\d+$/.test(String(v))) && Number(v) > 30) { found = v; return; }
+      if (/day|streak|continuous/i.test(k) && (typeof v === "number" || /^\d+$/.test(String(v))) && Number(v) > 30) cands.push({k:k, v:Number(v)});
       else if (v && typeof v === "object") walk(v, d + 1);
     }
   })(obj, 0);
-  return found ? "连续 " + found + " 天" : "";
+  if (!cands.length) return "";
+  const pref = cands.filter(c => /continuous|streak/i.test(c.k));
+  const pool = pref.length ? pref : cands;
+  pool.sort((a,b) => b.v - a.v);
+  return "连续 " + pool[0].v + " 天";
 }
 function pickBalance(obj) {
   const hits = [];
