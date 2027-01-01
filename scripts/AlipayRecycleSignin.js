@@ -1,3 +1,4 @@
+// v53: 猿回收账号重置为新号（加入0天/余额0/新username），旧槽位动作重放回 code=100 请求失败。改：同平台只认 capturedAt 最新槽位，旧 username 动作不再重放；code=100 明说服务端拒绝/账号已重置、打开小程序手动签一次抓新动作。链接 ?v=53。
 // v52: 修凌晨打开已签、08:35 定时又拿过期 token 查出 code=-996 报错、再打开没反应。根因：定时 startLmf 只在没抓到登录态时认今日已签标记，有登录态就无条件 fetch，token 寿命约2小时必然 -996 并报有失败；打开路径当天已通知过就静默，用户看不到确认。改：①定时先认 lmf_signed_date，今日已签直接跳过该端，不 fetch、不进汇总（已签当天不再报）；②定时未签但 token 已过期/坏对/回 -996/-14/登录页，只留一句中性「打开小程序即签」不带 code、不触发有失败标题，并记 need_confirm，之后打开确认已签/签成功时通知一次；③打开路径今日已签绝不 fetch（补余额积分也不查，防过期 token 误报），未通知过或 need_confirm/版本更新后首次打开，通知一次已签带存量余额积分；④打开路径 -14/-996 静默标记坏对等登录刷出新配对再签，不先报错再成功刷屏。链接 ?v=52。
 // v51: 修绿蜜蜂 code=-14 user-token不匹配+失败刷屏3次。根因三处：①login(code换token)请求本身触发打开即签，用的是登录前的旧/半套token；②access/user分开逐请求覆盖存，一边新一边旧就配错对；③模板/合并头里大小写不同的旧Access-Token/User-Token与新头并存发出，服务端可能读旧的，且打开即签没刷新URL/body里的at。改：login/token接口不触发签到、不存其token；access+user必须同请求成对出现才整对保存（单边不覆盖）；发请求前大小写不敏感删掉所有旧token头只留当前配对，at同步刷新为access-token；同一配对失败只通知一次且标记坏对不再重试，等新配对；login抓取不再每次通知刷屏。链接 ?v=51，仓库名改 quantumultx。
 // v50: 修打开时已签通知重复4次。根因：已签分支写标记后异步 fetch getUserInfo 才通知/$done，打开小程序并发多条 /api/ 请求（conf 还有 header+body 双触发）都在标记生效前通过检查，各自通知。改：标记值带唯一 claim（today|随机），已签且存有余额积分时同步通知立即 $done（同永璞 v20 只发一次的模式，不再 fetch）；签成功/已签走 finishWith 时先 claim 再 fetch，通知前随机延迟后重读标记，只有 claim 仍是自己的实例才通知（并发实例互相覆盖，最后写入/最先落盘者胜，其余静默）；失败通知同样按 open_lock 归属去重；当天已通知过（旧格式 today 或 today|claim）不再通知。链接 ?v=50。
@@ -26,7 +27,7 @@ const KEY_HSY_PARAMS = "hsy_signin_params";
 const KEY_HSY_BODY = "hsy_signin_body";
 const KEY_LMF_AT = "lmf_signin_at";
 const KEY_LMF_REQ = "lmf_signin_req";
-const VER = "v52";
+const VER = "v53";
 const LMF_APP_ID="75762944";
 const LMF_APP_SECRET="ZNsLuCwAnnrDuQuyvTQcGpthsmASHSeG";
 const LMF_RAND="lv_mi_feng_uni_app";
@@ -402,7 +403,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   startLmf("ali"); startLmf("wx");
   let hsyAccts = {}; try { hsyAccts = JSON.parse($prefs.valueForKey("hsy_accounts") || "{}"); } catch (e) {}
   const hsyAll = Object.keys(hsyAccts).map(u => ({ user: u, headers: cleanH(hsyAccts[u].headers || {}), params: hsyAccts[u].params || {}, urls: hsyAccts[u].urls || {}, platform: hsyAccts[u].platform || "", capturedAt: Number(hsyAccts[u].capturedAt || 0), label: "猿回收" + (hsyAccts[u].platform ? "(" + hsyAccts[u].platform + ")" : "") }));
-  const hsyByPlat = {}; hsyAll.forEach(a => { const k = a.platform || a.label; if (!hsyByPlat[k] || ((a.urls && a.urls.getsigninfo) && !(hsyByPlat[k].urls && hsyByPlat[k].urls.getsigninfo))) hsyByPlat[k] = a; });
+  const hsyByPlat = {}; hsyAll.forEach(a => { const k = a.platform || a.label; if (!hsyByPlat[k] || a.capturedAt > hsyByPlat[k].capturedAt) hsyByPlat[k] = a; });
   const hsyList = Object.keys(hsyByPlat).map(k => hsyByPlat[k]).filter(a => a.platform);
   if (!hsyList.length && $prefs.valueForKey(KEY_HSY_USER)) {
     let lh = {}; try { lh = cleanH(JSON.parse($prefs.valueForKey(KEY_HSY) || "{}")); } catch (e) {}
@@ -424,7 +425,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
       };
       const hsyOk = j => j.isSucess === true || j.is_success === true || String(j.isSucess) === "true" || String(j.is_success) === "true";
       const hsyDone = (label, jSign) => { $task.fetch({ url: mk("center"), method: "GET", headers }).then(rc => { let jc = {}; try { jc = JSON.parse(rc.body); } catch (e) {} const ex = hsyExtra(jSign, jc); $prefs.setValueForKey(ex,"hsy_extra_"+acct.label); results.push(label+ex); finish(); }, () => { const ex = hsyExtra(jSign, null); $prefs.setValueForKey(ex,"hsy_extra_"+acct.label); results.push(label+ex); finish(); }); };
-      const hsyVerify = (j2, r2) => { $task.fetch({ url: mk("getsigninfo"), method: "GET", headers }).then(r3 => { let j3 = {}; try { j3 = JSON.parse(r3.body); } catch (e) {} const st3 = j3.data || {}; if (String(st3.hassign) === "1") { hsyDone(acct.label + "签到成功 🎉", j3); } else if (hsyOk(j2)) { results.push(acct.label + "⚠️ 接口回成功但回查未见今日签到 " + diag(mk("qiandao"), r2, j2)); finish(); } else { results.push(acct.label + "签到失败 ❌ " + (j2.message || "") + " 原样重放=" + (acct.urls && acct.urls.qiandao ? "有" : "无")); finish(); } }, () => { results.push(hsyOk(j2) ? acct.label + "⚠️ 已发签到请求但回查失败" : acct.label + "签到失败 ❌ " + diag(mk("qiandao"), r2, j2)); finish(); }); };
+      const hsyVerify = (j2, r2) => { $task.fetch({ url: mk("getsigninfo"), method: "GET", headers }).then(r3 => { let j3 = {}; try { j3 = JSON.parse(r3.body); } catch (e) {} const st3 = j3.data || {}; if (String(st3.hassign) === "1") { hsyDone(acct.label + "签到成功 🎉", j3); } else if (hsyOk(j2)) { results.push(acct.label + "⚠️ 接口回成功但回查未见今日签到 " + diag(mk("qiandao"), r2, j2)); finish(); } else { results.push(acct.label + "签到失败 ❌ " + (String(j2.code)==="100" ? "服务端拒绝（账号可能已重置），打开小程序手动签一次" : (j2.message || "") + " 原样重放=" + (acct.urls && acct.urls.qiandao ? "有" : "无"))); finish(); } }, () => { results.push(hsyOk(j2) ? acct.label + "⚠️ 已发签到请求但回查失败" : acct.label + "签到失败 ❌ " + diag(mk("qiandao"), r2, j2)); finish(); }); };
       $task.fetch({ url: mk("getsigninfo"), method: "GET", headers }).then(r => {
         let j = {}; try { j = JSON.parse(r.body); } catch (e) {}
         const st = j.data || {};
